@@ -20,13 +20,8 @@ from the right-click menu. Windows SmartScreen may warn about an unsigned file: 
 
 ## Releasing a version
 
-Update `version` in `Cargo.toml`, commit, then tag and push:
-
-```bash
-git tag v0.2.0 && git push origin v0.2.0
-```
-
-GitHub Actions builds the exe on Windows and publishes a Release with `HaloLite.exe` and
+Bump `version` in `Cargo.toml` and push to `main`. When that version has no release yet,
+GitHub Actions builds the exe on Windows and publishes Release `v<version>` with `HaloLite.exe` and
 `HaloLite.exe.sha256`. Installed copies pick it up within a day (or via *Check for updates*).
 
 ## What it can read
