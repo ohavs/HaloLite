@@ -1,0 +1,53 @@
+name: Build & release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Protocol tests
+        run: cargo test --release --example protocol_tests
+
+      - name: Check tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match Cargo.toml version $version" }
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/HaloLite.exe dist/HaloLite.exe
+          $hash = (Get-FileHash dist/HaloLite.exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content -NoNewline -Path dist/HaloLite.exe.sha256 -Value "$hash  HaloLite.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaloLite
+          path: dist/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/HaloLite.exe
+            dist/HaloLite.exe.sha256
+          generate_release_notes: true

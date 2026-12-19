@@ -1,0 +1,408 @@
+//! Pure protocol encoders/decoders, independent of Windows so they can be unit-tested anywhere.
+#![allow(dead_code)]
+
+pub mod compx {
+
+    pub const LEN: usize = 17;
+
+    pub fn checksum(frame: &[u8]) -> u8 {
+        let sum: u32 = frame.iter().map(|&b| b as u32).sum();
+        (0x55u32.wrapping_sub(sum) & 0xff) as u8
+    }
+
+    pub fn request() -> [u8; LEN] {
+        let mut f = [0u8; LEN];
+        f[0] = 0x08;
+        f[1] = 0x04;
+        f[16] = checksum(&f[..16]);
+        f
+    }
+
+    pub fn parse(r: &[u8]) -> Option<(u8, bool)> {
+        if r.len() < LEN || r[0] != 0x08 || r[1] != 0x04 || r[16] != checksum(&r[..16]) || r[6] > 100 {
+            return None;
+        }
+        // The echoed request itself (all zero payload) is not an answer.
+        if r[..LEN] == request() {
+            return None;
+        }
+        Some((r[6], r[7] != 0))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn request_checksum() {
+            let r = request();
+            assert_eq!(&r[..2], &[0x08, 0x04]);
+            assert_eq!(r[16], (0x55u8).wrapping_sub(0x0c));
+        }
+        #[test]
+        fn parses_power_reply() {
+            let mut f = [0u8; 17];
+            f[0] = 8;
+            f[1] = 4;
+            f[6] = 73;
+            f[7] = 1;
+            f[16] = checksum(&f[..16]);
+            assert_eq!(parse(&f), Some((73, true)));
+            f[16] ^= 1;
+            assert_eq!(parse(&f), None, "bad checksum");
+            assert_eq!(parse(&request()), None, "echo is not an answer");
+            assert_eq!(parse(&[8, 4, 0]), None, "short");
+        }
+    }
+}
+
+pub mod yichip {
+
+    pub fn parse(r: &[u8]) -> Option<(u8, bool)> {
+        let frame = if r.len() >= 65 && r[0] == 0 {
+            &r[1..65]
+        } else if r.len() >= 64 {
+            &r[..64]
+        } else {
+            return None;
+        };
+        if !(frame[6] == 1 || frame[6] == 3) || !(1..=100).contains(&frame[1]) {
+            return None;
+        }
+        Some((frame[1], frame[3] == 0))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn royuan_and_monsgeek_layouts() {
+            let mut r = [0u8; 65];
+            r[2] = 64;
+            r[4] = 0;
+            r[7] = 1; // report id at [0]
+            assert_eq!(parse(&r), Some((64, true)));
+            r[4] = 1;
+            assert_eq!(parse(&r), Some((64, false)), "not linked");
+            r[7] = 2;
+            assert_eq!(parse(&r), None);
+            assert_eq!(parse(&[0u8; 10]), None);
+        }
+    }
+}
+
+pub mod telink {
+
+    pub const REPORT: u8 = 0x51;
+
+    pub const STATUS: u8 = 0x06;
+
+    pub const LEN: u16 = 21;
+
+    pub struct Status {
+        pub vid: u16,
+        pub pid: u16,
+        pub linked: bool,
+        pub level: u8,
+        pub power: u8,
+    }
+
+    pub fn parse(r: &[u8]) -> Option<Status> {
+        if r.len() < 13 || r[0] != REPORT || r[1] != STATUS || r[2] != 0x01 {
+            return None;
+        }
+        Some(Status {
+            vid: r[4] as u16 | (r[5] as u16) << 8,
+            pid: r[6] as u16 | (r[7] as u16) << 8,
+            linked: r[10] & 0x08 != 0,
+            level: r[11],
+            power: r[12],
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn status_reply() {
+            let r = [0x51, 0x06, 0x01, 0, 0x8a, 0x24, 0x10, 0xff, 0, 0, 0x08, 57, 1];
+            let s = parse(&r).unwrap();
+            assert_eq!((s.vid, s.pid, s.linked, s.level, s.power), (0x248a, 0xff10, true, 57, 1));
+            assert!(parse(&r[..12]).is_none());
+        }
+    }
+}
+
+pub mod logitech {
+
+    pub const VOLTAGE_CURVE: [(i32, i32); 13] = [
+        (4186, 100),
+        (4067, 90),
+        (3989, 80),
+        (3922, 70),
+        (3859, 60),
+        (3811, 50),
+        (3778, 40),
+        (3751, 30),
+        (3717, 20),
+        (3671, 10),
+        (3646, 5),
+        (3579, 2),
+        (3500, 0),
+    ];
+
+    pub fn voltage_to_percent(mv: i32) -> u8 {
+        if mv >= VOLTAGE_CURVE[0].0 {
+            return 100;
+        }
+        for i in 1..VOLTAGE_CURVE.len() {
+            let (m, l) = VOLTAGE_CURVE[i];
+            if mv >= m {
+                let (pm, pl) = VOLTAGE_CURVE[i - 1];
+                return (l as f64 + (mv - m) as f64 * (pl - l) as f64 / (pm - m) as f64).round() as u8;
+            }
+        }
+        0
+    }
+
+    /// (level, charging, approximate) from one battery feature reply.
+    pub fn parse_battery(feature: u16, p: &[u8]) -> Option<(u8, bool, bool)> {
+        if p.len() < 3 {
+            return None;
+        }
+        let charging = matches!(p[2], 1..=4);
+        match feature {
+            0x1004 => {
+                if (1..=100).contains(&p[0]) {
+                    return Some((p[0], charging, false));
+                }
+                let grade = match p[1] {
+                    8 => 90,
+                    4 => 50,
+                    2 => 20,
+                    1 => 5,
+                    _ => return None,
+                };
+                Some((grade, charging, true))
+            }
+            0x1000 => (1..=100).contains(&p[0]).then_some((p[0], charging, false)),
+            0x1001 | 0x1f20 => {
+                let mv = p[0] as i32 * 256 + p[1] as i32;
+                if (feature == 0x1f20 && p[2] & 1 == 0) || !(2500..=5000).contains(&mv) {
+                    return None;
+                }
+                let chg = p[2] & if feature == 0x1001 { 0x80 } else { 2 } != 0;
+                Some((voltage_to_percent(mv), chg, false))
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn battery_features() {
+            assert_eq!(parse_battery(0x1004, &[80, 8, 0]), Some((80, false, false)));
+            assert_eq!(parse_battery(0x1004, &[0, 4, 1]), Some((50, true, true)));
+            assert_eq!(parse_battery(0x1000, &[0, 0, 0]), None);
+            // 3.9 V on 0x1001 -> between 60 and 70 %
+            let (l, _, _) = parse_battery(0x1001, &[0x0f, 0x3c, 0]).unwrap();
+            assert!((60..=70).contains(&l), "{l}");
+            assert_eq!(voltage_to_percent(4300), 100);
+            assert_eq!(voltage_to_percent(3000), 0);
+        }
+    }
+}
+
+pub mod playstation {
+
+    pub fn parse_ds4(v: u8) -> Option<(u8, bool)> {
+        let raw = v & 15;
+        let charging = v & 16 != 0;
+        if raw <= 10 {
+            Some((raw * 10, charging))
+        } else if charging && raw == 11 {
+            Some((100, true))
+        } else {
+            None
+        }
+    }
+
+    pub fn parse_dualsense(v: u8) -> Option<(u8, bool)> {
+        let raw = v & 15;
+        let charge = v >> 4;
+        match charge {
+            2 => Some((100, true)),
+            0 | 1 if raw <= 10 => Some((raw * 10, charge == 1)),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn ds4_and_dualsense() {
+            assert_eq!(parse_ds4(0x07), Some((70, false)));
+            assert_eq!(parse_ds4(0x1b), Some((100, true)));
+            assert_eq!(parse_ds4(0x0e), None);
+            assert_eq!(parse_dualsense(0x14), Some((40, true)));
+            assert_eq!(parse_dualsense(0x20), Some((100, true)));
+        }
+    }
+}
+
+pub mod phonelink {
+    use serde_json::Value;
+
+    pub const CONNECTED_SUFFIX: &str = " - Connected to your PC";
+
+    pub fn strings<'a>(v: &'a Value, key: Option<&str>, out: &mut Vec<(Option<String>, &'a str)>) {
+        match v {
+            Value::String(s) => out.push((key.map(str::to_string), s)),
+            Value::Array(a) => a.iter().for_each(|x| strings(x, key, out)),
+            Value::Object(o) => o.iter().for_each(|(k, x)| strings(x, Some(k), out)),
+            _ => {}
+        }
+    }
+
+    /// The one percentage in a label ("Battery 82% remaining", "Batterie : 82 %", "٨٢٪"...).
+    pub fn level_in(text: &str) -> Option<u8> {
+        if text.chars().count() > 100 || !(text.contains('%') || text.contains('٪')) {
+            return None;
+        }
+        let mut runs = Vec::new();
+        let mut cur = String::new();
+        for c in text.chars() {
+            if let Some(d) = c.to_digit(10).or_else(|| ('٠'..='٩').contains(&c).then(|| c as u32 - '٠' as u32)) {
+                cur.push(char::from_digit(d, 10).unwrap());
+            } else if !cur.is_empty() {
+                runs.push(std::mem::take(&mut cur));
+            }
+        }
+        if !cur.is_empty() {
+            runs.push(cur);
+        }
+        if runs.len() != 1 || runs[0].len() > 3 {
+            return None;
+        }
+        runs[0].parse::<u8>().ok().filter(|&l| l <= 100)
+    }
+
+    pub fn parse(card: &Value) -> Option<(String, u8, bool)> {
+        let mut all = Vec::new();
+        strings(card, None, &mut all);
+        let mut level = None;
+        let mut charging = false;
+        for (key, s) in &all {
+            if key.as_deref() != Some("tooltip") && key.as_deref() != Some("text") {
+                continue;
+            }
+            let lower = s.to_ascii_lowercase();
+            if lower.starts_with("battery") || key.as_deref() == Some("tooltip") {
+                if let Some(l) = level_in(s) {
+                    level = Some(l);
+                    charging = lower.contains("charging");
+                    if lower.starts_with("battery") {
+                        break;
+                    }
+                }
+            }
+        }
+        let name = all
+            .iter()
+            .find_map(|(_, s)| s.strip_suffix(CONNECTED_SUFFIX).map(str::trim).map(str::to_string))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Phone".to_string());
+        Some((name, level?, charging))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn levels() {
+            assert_eq!(level_in("Battery 82% remaining"), Some(82));
+            assert_eq!(level_in("Batterie : 82 %"), Some(82));
+            assert_eq!(level_in("٨٢٪"), Some(82));
+            assert_eq!(level_in("12 of 34%"), None);
+            assert_eq!(level_in("no percent 5"), None);
+        }
+        #[test]
+        fn card() {
+            let v: Value = serde_json::from_str(
+                r#"{"body":[{"type":"TextBlock","text":"Galaxy S24 - Connected to your PC"},
+                {"type":"Column","items":[{"type":"Image","tooltip":"Battery 64% remaining, charging"}]}]}"#,
+            )
+            .unwrap();
+            assert_eq!(parse(&v), Some(("Galaxy S24".to_string(), 64, true)));
+        }
+    }
+}
+
+pub mod standard {
+
+    pub fn scale(value: i64, min: i64, max: i64, vid: u16) -> Option<u8> {
+        if value < 0 {
+            return None;
+        }
+        if vid == 0x05ac && value <= 100 {
+            return Some(value as u8); // Apple declares 0-255 but reports a percentage
+        }
+        if max > min {
+            return Some(((value - min) as f64 * 100.0 / (max - min) as f64).clamp(0.0, 100.0) as u8);
+        }
+        (value <= 100).then_some(value as u8)
+    }
+
+    pub fn signed(raw: u32, bits: u16, min: i32) -> i64 {
+        let raw = raw as i64;
+        if min < 0 && bits > 0 && bits < 32 && raw & (1 << (bits - 1)) != 0 {
+            raw - (1 << bits)
+        } else if min < 0 && bits == 32 {
+            raw as u32 as i32 as i64
+        } else {
+            raw
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn scaling() {
+            assert_eq!(scale(255, 0, 255, 0x1234), Some(100));
+            assert_eq!(scale(50, 0, 100, 0x1234), Some(50));
+            assert_eq!(scale(80, 0, 255, 0x05ac), Some(80));
+            assert_eq!(signed(0xff, 8, -1), -1);
+        }
+    }
+}
+
+pub mod version {
+    /// "v1.2.3" / "1.2.3" -> (1,2,3)
+    pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+        let mut it = s
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['.', '-'])
+            .map(|p| p.parse::<u32>().ok());
+        Some((it.next()??, it.next().flatten().unwrap_or(0), it.next().flatten().unwrap_or(0)))
+    }
+
+    pub fn is_newer(remote: &str, local: &str) -> bool {
+        matches!((parse_version(remote), parse_version(local)), (Some(r), Some(l)) if r > l)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn versions() {
+            assert!(is_newer("v0.2.0", "0.1.9"));
+            assert!(!is_newer("v0.1.0", "0.1.0"));
+            assert!(is_newer("1.0", "0.9.9"));
+            assert!(!is_newer("garbage", "0.1.0"));
+        }
+    }
+}
