@@ -14,9 +14,14 @@ headphones and your phone.
 
 ## Download
 
-**[Download HaloLite.exe](https://github.com/ohavs/HaloLite/releases/latest/download/HaloLite.exe)**
-(Windows 10/11 x64). A single file with no installer: run it, and enable "Start with Windows"
-from the right-click menu. Windows SmartScreen may warn about an unsigned file: More info > Run anyway.
+**[Download the installer (HaloLite-Setup.exe)](https://github.com/ohavs/HaloLite/releases/latest/download/HaloLite-Setup.exe)**
+for Windows 10/11 x64. It installs for your user only, so no administrator rights are needed. It adds
+a Start menu entry, starts with Windows (optional) and shows up in *Installed apps* for uninstalling.
+
+A portable single file is also available: [HaloLite.exe](https://github.com/ohavs/HaloLite/releases/latest/download/HaloLite.exe).
+
+Windows SmartScreen may warn about an unsigned app: *More info* > *Run anyway*.
+If something goes wrong, the reason is written to `%APPDATA%\HaloLite\crash.log`.
 
 ## Releasing a version
 

@@ -90,7 +90,6 @@ struct App {
     next_id: u32,
     tx: Sender<Req>,
     taskbar_created: u32,
-    flyout_hidden_at: Option<Instant>,
     updates: Sender<UpdateReq>,
     pending_update: Option<update::Release>,
     update_balloon_shown: bool,
@@ -100,8 +99,19 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// When the flyout last closed (kept outside App: it is set from inside window messages).
+    static FLYOUT_HIDDEN_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with the app state. Windows can call back into the window procedure while the
+/// state is in use (menus, activation); then this returns None instead of aborting.
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|a| a.borrow_mut().as_mut().map(f))
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn app_busy() -> bool {
+    APP.with(|a| a.try_borrow_mut().is_err())
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -351,9 +361,10 @@ impl App {
         }
     }
 
-    fn show_menu(&mut self) {
+    /// Build the context menu. It is shown by `open_menu`, outside the state borrow.
+    fn build_menu(&mut self) -> Option<HMENU> {
         unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return };
+            let Ok(menu) = CreatePopupMenu() else { return None };
             let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
             if let Some(r) = &self.pending_update {
                 let label = wide(&format!("Install update {}", r.version));
@@ -387,24 +398,19 @@ impl App {
             let check_label = wide(&format!("Check for updates (v{})", env!("CARGO_PKG_VERSION")));
             let _ = AppendMenuW(menu, MF_STRING, ID_CHECK_UPDATE, PCWSTR(check_label.as_ptr()));
             let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
-            let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, self.hwnd, None);
-            let _ = PostMessageW(self.hwnd, WM_NULL, WPARAM(0), LPARAM(0));
-            let _ = DestroyMenu(menu);
+            Some(menu)
         }
     }
 
-    fn toggle_flyout(&mut self, anchor: POINT) {
+    /// Decide what a click on the icon does; the window calls happen in `toggle_flyout`.
+    fn plan_flyout(&mut self, anchor: POINT) -> FlyoutPlan {
         unsafe {
             if IsWindowVisible(self.flyout).as_bool() {
-                let _ = ShowWindow(self.flyout, SW_HIDE);
-                return;
+                return FlyoutPlan::Hide(self.flyout);
             }
             // A click on the icon first deactivates (hides) the flyout; don't reopen it at once.
-            if self.flyout_hidden_at.map_or(false, |t| t.elapsed() < Duration::from_millis(300)) {
-                return;
+            if FLYOUT_HIDDEN_AT.get().map_or(false, |t| t.elapsed() < Duration::from_millis(300)) {
+                return FlyoutPlan::Nothing;
             }
             let monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO {
@@ -446,13 +452,53 @@ impl App {
                 x = work.left + gap;
                 y = anchor.y - h / 2;
             }
-            x = x.clamp(work.left + gap, work.right - w - gap);
-            y = y.clamp(work.top + gap, work.bottom - h - gap);
-
-            present_layered(self.flyout, &pm, x, y);
-            let _ = ShowWindow(self.flyout, SW_SHOW);
-            let _ = SetForegroundWindow(self.flyout);
+            // max/min instead of clamp: clamp panics when the work area is smaller than the card.
+            x = x.min(work.right - w - gap).max(work.left + gap);
+            y = y.min(work.bottom - h - gap).max(work.top + gap);
+            FlyoutPlan::Show(self.flyout, pm, x, y)
         }
+    }
+}
+
+enum FlyoutPlan {
+    Nothing,
+    Hide(HWND),
+    Show(HWND, tiny_skia::Pixmap, i32, i32),
+}
+
+/// Open or close the flyout. Window calls run with the state released: showing and
+/// activating the flyout makes Windows call back into the window procedures at once.
+fn toggle_flyout(anchor: POINT) {
+    let Some(plan) = with_app(|app| app.plan_flyout(anchor)) else {
+        return;
+    };
+    unsafe {
+        match plan {
+            FlyoutPlan::Nothing => {}
+            FlyoutPlan::Hide(flyout) => {
+                let _ = ShowWindow(flyout, SW_HIDE);
+            }
+            FlyoutPlan::Show(flyout, pm, x, y) => {
+                present_layered(flyout, &pm, x, y);
+                let _ = ShowWindow(flyout, SW_SHOW);
+                let _ = SetForegroundWindow(flyout);
+            }
+        }
+    }
+}
+
+/// Show the context menu. TrackPopupMenu runs its own message loop, so the state must be free.
+fn open_menu(hwnd: HWND) {
+    let Some(Some(menu)) = with_app(|app| app.build_menu()) else {
+        return;
+    };
+    unsafe {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None);
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
     }
 }
 
@@ -512,6 +558,11 @@ unsafe fn present_layered(hwnd: HWND, pm: &tiny_skia::Pixmap, x: i32, y: i32) {
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_POLL_DONE if app_busy() => {
+                // Re-deliver after the menu / flyout call that holds the state returns.
+                let _ = PostMessageW(hwnd, msg, wparam, lparam);
+                LRESULT(0)
+            }
             WM_POLL_DONE => {
                 let result = Box::from_raw(lparam.0 as *mut PollResult);
                 with_app(|app| {
@@ -535,6 +586,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
+            WM_UPDATE_FOUND if app_busy() => {
+                // Re-deliver after the menu / flyout call that holds the state returns.
+                let _ = PostMessageW(hwnd, msg, wparam, lparam);
+                LRESULT(0)
+            }
             WM_UPDATE_FOUND => {
                 let release = *Box::from_raw(lparam.0 as *mut update::Release);
                 with_app(|app| {
@@ -552,6 +608,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_UPDATE_NONE => {
                 with_app(|app| app.balloon("HaloLite", &format!("You have the latest version ({}).", env!("CARGO_PKG_VERSION"))));
+                LRESULT(0)
+            }
+            WM_UPDATE_DONE if app_busy() => {
+                // Re-deliver after the menu / flyout call that holds the state returns.
+                let _ = PostMessageW(hwnd, msg, wparam, lparam);
                 LRESULT(0)
             }
             WM_UPDATE_DONE => {
@@ -577,10 +638,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 };
                 match event {
                     WM_CONTEXTMENU => {
-                        with_app(|app| app.show_menu());
+                        open_menu(hwnd);
                     }
                     NIN_SELECT_CODE | NIN_KEYSELECT_CODE => {
-                        with_app(|app| app.toggle_flyout(anchor));
+                        toggle_flyout(anchor);
                     }
                     NIN_BALLOONUSERCLICK_CODE => {
                         with_app(|app| app.install_update());
@@ -595,7 +656,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     ID_SHOW => {
                         let mut pt = POINT::default();
                         let _ = GetCursorPos(&mut pt);
-                        with_app(|app| app.toggle_flyout(pt));
+                        toggle_flyout(pt);
                     }
                     ID_REFRESH => {
                         with_app(|app| {
@@ -662,7 +723,7 @@ extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         match msg {
             WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => {
                 let _ = ShowWindow(hwnd, SW_HIDE);
-                with_app(|app| app.flyout_hidden_at = Some(Instant::now()));
+                FLYOUT_HIDDEN_AT.set(Some(Instant::now()));
                 LRESULT(0)
             }
             WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE_CODE => {
@@ -752,7 +813,29 @@ fn spawn_updater(hwnd: HWND) -> Sender<UpdateReq> {
 
 // ---------------------------------------------------------------- main
 
+/// Record crashes in %APPDATA%\HaloLite\crash.log (the app has no console).
+fn install_crash_log() {
+    std::panic::set_hook(Box::new(|info| {
+        if let Some(dir) = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("HaloLite")) {
+            let _ = std::fs::create_dir_all(&dir);
+            let line = format!(
+                "{:?} HaloLite {}: {info}\n",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+                env!("CARGO_PKG_VERSION")
+            );
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+    }));
+}
+
 fn main() {
+    install_crash_log();
     unsafe {
         // After an update the previous instance may still be closing: wait for it.
         let updated = std::env::args().any(|a| a == "--updated");
@@ -842,7 +925,6 @@ fn main() {
             next_id: SUMMARY_ID,
             tx,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
-            flyout_hidden_at: None,
             updates: spawn_updater(hwnd),
             pending_update: None,
             update_balloon_shown: false,

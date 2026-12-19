@@ -44,6 +44,16 @@ jobs:
           $hash = (Get-FileHash dist/HaloLite.exe -Algorithm SHA256).Hash.ToLower()
           Set-Content -NoNewline -Path dist/HaloLite.exe.sha256 -Value "$hash  HaloLite.exe"
 
+      - name: Build installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          $version = "${{ steps.version.outputs.tag }}".TrimStart('v')
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "/O$PWD\dist" installer\HaloLite.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $hash = (Get-FileHash dist/HaloLite-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content -NoNewline -Path dist/HaloLite-Setup.exe.sha256 -Value "$hash  HaloLite-Setup.exe"
+
       - uses: actions/upload-artifact@v4
         with:
           name: HaloLite
@@ -57,6 +67,8 @@ jobs:
           name: HaloLite ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: |
+            dist/HaloLite-Setup.exe
+            dist/HaloLite-Setup.exe.sha256
             dist/HaloLite.exe
             dist/HaloLite.exe.sha256
           generate_release_notes: true
