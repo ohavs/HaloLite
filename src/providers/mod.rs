@@ -7,6 +7,8 @@ pub mod compx;
 pub mod logitech;
 pub mod phonelink;
 pub mod playstation;
+pub mod rapoo;
+pub mod semico;
 pub mod standard;
 pub mod telink;
 pub mod xinput;
@@ -22,6 +24,8 @@ use crate::model::{Device, Kind};
 pub struct Ctx {
     pub hid: Vec<HidInfo>,
     pub log: Vec<String>,
+    /// Devices identified as wired (they have no battery to report).
+    pub wired: HashSet<(u16, u16)>,
 }
 
 impl Ctx {
@@ -36,16 +40,19 @@ pub fn poll_all() -> (Vec<Device>, Vec<Unread>, Vec<String>) {
     let mut ctx = Ctx {
         hid: hid::enumerate(),
         log: Vec::new(),
+        wired: HashSet::new(),
     };
     let mut out: Vec<Device> = Vec::new();
     let mut owned: HashSet<(u16, u16)> = HashSet::new();
 
     type Reader = fn(&mut Ctx, &mut HashSet<(u16, u16)>) -> Vec<Device>;
-    let readers: [(&str, Reader); 9] = [
+    let readers: [(&str, Reader); 11] = [
         ("logitech", logitech::poll),
         ("compx", compx::poll),
         ("yichip", yichip::poll),
         ("telink", telink::poll),
+        ("rapoo", rapoo::poll),
+        ("semico", semico::poll),
         ("playstation", playstation::poll),
         ("xinput", xinput::poll),
         ("standard-hid", standard::poll),
@@ -70,12 +77,12 @@ pub fn poll_all() -> (Vec<Device>, Vec<Unread>, Vec<String>) {
             Err(_) => ctx.note(format!("[{name}] reader crashed; skipped")),
         }
     }
-    let unread = unread(&ctx.hid, &owned, &out);
+    let unread = unread(&ctx.hid, &owned, &ctx.wired, &out);
     (out, unread, ctx.log)
 }
 
 /// Input devices (one entry per VID:PID) that no reader claimed or named.
-fn unread(hid: &[HidInfo], owned: &HashSet<(u16, u16)>, read: &[Device]) -> Vec<Unread> {
+fn unread(hid: &[HidInfo], owned: &HashSet<(u16, u16)>, wired: &HashSet<(u16, u16)>, read: &[Device]) -> Vec<Unread> {
     let mut list: Vec<Unread> = Vec::new();
     for info in hid {
         // Only real USB / Bluetooth devices; built-in I2C touchpads and the like have no "vid_".
@@ -111,6 +118,7 @@ fn unread(hid: &[HidInfo], owned: &HashSet<(u16, u16)>, read: &[Device]) -> Vec<
                 vid: info.vid,
                 pid: info.pid,
                 bluetooth: info.bluetooth,
+                wired: wired.contains(&(info.vid, info.pid)),
             }),
         }
     }

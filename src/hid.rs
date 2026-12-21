@@ -192,6 +192,17 @@ impl HidDevice {
         })
     }
 
+    /// Read-only handle: enough to listen to the input reports a device pushes.
+    pub fn open_read(info: &HidInfo) -> Option<HidDevice> {
+        let h = open_raw(&info.path, GENERIC_READ, true)?;
+        let event = unsafe { CreateEventW(None, true, false, None).ok()? };
+        Some(HidDevice {
+            h,
+            event: Handle(event),
+            info: info.clone(),
+        })
+    }
+
     /// Read-only handle without data access: enough for Get Feature / Get Input Report.
     pub fn open_query(info: &HidInfo) -> Option<HidDevice> {
         let h = open_raw(&info.path, 0, true)?;

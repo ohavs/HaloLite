@@ -76,7 +76,14 @@ pub fn unread_items(list: &[Unread]) -> ModelRc<UnreadItem> {
         .iter()
         .map(|u| UnreadItem {
             name: SharedString::from(u.name.as_str()),
-            id: format!("{:04X}:{:04X}{}", u.vid, u.pid, if u.bluetooth { " \u{00b7} Bluetooth" } else { "" }).into(),
+            id: format!(
+                "{}{:04X}:{:04X}{}",
+                if u.wired { "Wired \u{00b7} " } else { "" },
+                u.vid,
+                u.pid,
+                if u.bluetooth { " \u{00b7} Bluetooth" } else { "" }
+            )
+            .into(),
             kind: kind_index(u.kind),
         })
         .collect();

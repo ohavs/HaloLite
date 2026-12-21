@@ -132,6 +132,81 @@ pub mod telink {
     }
 }
 
+pub mod rapoo {
+    //! Rapoo receivers (VID 24AE) push battery frames on their vendor collections; nothing
+    //! is sent. Source: HaloBattery RapooProvider.cs (providers/rapoo.py, #109/#215).
+    //!   Gen-2:  07 .. .. .. .. .. .. SS LL   (SS 1 battery / 2 charging, LL percent)
+    //!   AHUB:   BD 01 .. .. .. .. .. SS LL
+    //!   VT9 Pro family: BB B0 .. .. 03 SS LL 00..00
+
+    /// (level, charging) from one input report, or None when it is not a battery frame.
+    pub fn parse(r: &[u8]) -> Option<(u8, bool)> {
+        if r.len() >= 7 && r.len() <= 64 && r[0] == 0xbb && r[1] == 0xb0 {
+            if r[4] != 3 || !(r[5] == 1 || r[5] == 2) || r[6] > 100 || r[7..].iter().any(|&b| b != 0) {
+                return None;
+            }
+            return Some((r[6], r[5] == 2));
+        }
+        if r.len() > 8 && (r[0] == 0x07 || (r[0] == 0xbd && r[1] == 0x01)) && (r[7] == 1 || r[7] == 2) && r[8] <= 100 {
+            return Some((r[8], r[7] == 2));
+        }
+        None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn frames() {
+            assert_eq!(parse(&[0xbb, 0xb0, 0, 0, 3, 1, 64]), Some((64, false)));
+            assert_eq!(parse(&[0xbb, 0xb0, 0, 0, 3, 2, 80, 0, 0]), Some((80, true)));
+            assert_eq!(parse(&[0xbb, 0xb0, 0, 0, 3, 1, 64, 5]), None);
+            assert_eq!(parse(&[7, 0, 0, 0, 0, 0, 0, 1, 55, 0]), Some((55, false)));
+            assert_eq!(parse(&[0xbd, 1, 0, 0, 0, 0, 0, 2, 90]), Some((90, true)));
+            assert_eq!(parse(&[7, 0, 0, 0, 0, 0, 0, 3, 55]), None);
+            assert_eq!(parse(&[2, 1, 0, 0, 0, 0, 0]), None);
+        }
+    }
+}
+
+pub mod semico {
+    //! SEMICO keyboard receivers (VID 1A2C): 65-byte vendor reports. The status query
+    //! [00][AA 55 CC 33 0E] is answered with AA 55 CC 33 0E LL SS (LL percent, SS 0 offline).
+    //! Source: HaloBattery SemicoProvider.cs (providers/semico.py #576), citing BatteryHub
+    //! drivers/semico.cpp and openajazz PROTOCOL.md. The reply must echo the command.
+
+    pub const COMMAND: [u8; 5] = [0xaa, 0x55, 0xcc, 0x33, 0x0e];
+
+    /// The request with report id 0 in front.
+    pub fn request() -> Vec<u8> {
+        let mut r = vec![0u8; 65];
+        r[1..6].copy_from_slice(&COMMAND);
+        r
+    }
+
+    /// (online, level) from a reply.
+    pub fn parse(r: &[u8]) -> Option<(bool, u8)> {
+        let b = if r.len() > 1 && r[0] == 0 && r[1] == 0xaa { &r[1..] } else { r };
+        if b.len() < 7 || b[..5] != COMMAND || b[6] > 3 || b[5] > 100 {
+            return None;
+        }
+        Some((b[6] != 0, b[5]))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn status_reply() {
+            assert_eq!(parse(&[0, 0xaa, 0x55, 0xcc, 0x33, 0x0e, 73, 1, 0]), Some((true, 73)));
+            assert_eq!(parse(&[0xaa, 0x55, 0xcc, 0x33, 0x0e, 40, 0]), Some((false, 40)));
+            assert_eq!(parse(&[0, 0xaa, 0x55, 0xcc, 0x33, 0x0f, 73, 1]), None);
+            assert_eq!(parse(&[0, 0xaa, 0x55, 0xcc, 0x33, 0x0e, 173, 1]), None);
+            assert_eq!(request()[..6], [0, 0xaa, 0x55, 0xcc, 0x33, 0x0e]);
+        }
+    }
+}
+
 pub mod logitech {
 
     pub const VOLTAGE_CURVE: [(i32, i32); 13] = [

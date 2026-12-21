@@ -207,7 +207,8 @@ pub fn poll(ctx: &mut Ctx, owned: &mut HashSet<(u16, u16)>) -> Vec<Device> {
         let receiver = RECEIVERS.contains(&pid) || long.product.to_ascii_lowercase().contains("receiver");
         ctx.note(format!("[Logitech] {VID:04x}:{pid:04x} '{}' receiver={receiver}", long.product));
         let slots: Vec<u8> = if receiver { (1..=6).collect() } else { vec![0xff] };
-        for slot in slots {
+        let before = out.len();
+        for slot in slots.iter().copied() {
             if let Some((name, kind, level, charging, approx)) = read_slot(&mut ch, slot, ctx) {
                 owned.insert((VID, pid));
                 let key = format!("logi:{}", name.to_ascii_lowercase());
@@ -217,6 +218,11 @@ pub fn poll(ctx: &mut Ctx, owned: &mut HashSet<(u16, u16)>) -> Vec<Device> {
                         .approximate(approx),
                 );
             }
+        }
+        // A corded mouse or keyboard answers HID++ but has no battery feature.
+        if !receiver && out.len() == before {
+            ctx.note("  no battery feature: wired device");
+            ctx.wired.insert((VID, pid));
         }
     }
     out

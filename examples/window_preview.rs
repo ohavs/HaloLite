@@ -48,8 +48,8 @@ fn main() {
         Device::new("e", "Soundcore Life Q30", Kind::Headset, Some(12), "Bluetooth"),
     ];
     let unread = vec![
-        Unread { name: "2.4G Wireless Receiver".into(), kind: Kind::Mouse, vid: 0x25a7, pid: 0xfa61, bluetooth: false },
-        Unread { name: "USB Gamepad".into(), kind: Kind::Gamepad, vid: 0x2563, pid: 0x0575, bluetooth: false },
+        Unread { name: "2.4G Wireless Receiver".into(), kind: Kind::Mouse, vid: 0x25a7, pid: 0xfa61, bluetooth: false, wired: false },
+        Unread { name: "USB Gamepad".into(), kind: Kind::Gamepad, vid: 0x2563, pid: 0x0575, bluetooth: false, wired: true },
     ];
     let scale = 1.5f32;
     for dark in [true, false] {

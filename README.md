@@ -40,6 +40,8 @@ GitHub Actions builds the exe on Windows and publishes Release `v<version>` with
 | YiChip 0xF7 (any 3151:xxxx receiver) | AliExpress keyboards: Royuan, Epomaker, MonsGeek, AULA, unbranded... |
 | Telink dms (any 248A receiver with collection 008C:0001) | Darmoshark and other Telink mice |
 | Logitech HID++ 2.0 / 1.0 | Unifying, Bolt and LIGHTSPEED receivers |
+| Rapoo pushed frames (any 24AE receiver with vendor collections FF00:0002 / FF00:000E; listen-only) | Rapoo VT series and mice built on Rapoo receivers |
+| SEMICO status query (any 1A2C receiver with a 65-byte vendor channel) | AJAZZ, Attack Shark and unbranded 2.4 GHz keyboards |
 | Standard HID battery (06:20 / 85:65) | Any device that follows the HID spec, including nested fields in mouse/keyboard collections |
 | XInput + Windows.Gaming.Input | Controllers in Xbox mode (percentage when the driver reports one, otherwise a grade) |
 | DualShock 4 / DualSense input report | Sony pads and clones in "PS4 mode" |

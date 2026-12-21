@@ -71,7 +71,7 @@ pub fn text(devices: &[Device], unread: &[Unread], log: &[String]) -> String {
     }
 
     // Feature reports of the unread devices: read-only GET_REPORT requests.
-    let wanted: HashSet<(u16, u16)> = unread.iter().map(|u| (u.vid, u.pid)).collect();
+    let wanted: HashSet<(u16, u16)> = unread.iter().filter(|u| !u.wired).map(|u| (u.vid, u.pid)).collect();
     let _ = writeln!(s, "\n== Feature reports of devices without a level ==");
     let started = Instant::now();
     for info in all.iter().filter(|d| wanted.contains(&(d.vid, d.pid)) && d.feature_len > 0) {
@@ -106,6 +106,42 @@ pub fn text(devices: &[Device], unread: &[Unread], log: &[String]) -> String {
                     break;
                 }
             }
+        }
+    }
+
+    // Reports the vendor collections push by themselves (read-only listening).
+    let _ = writeln!(s, "\n== Reports pushed by devices without a level (move or type on them now) ==");
+    let started = Instant::now();
+    for info in all.iter().filter(|d| wanted.contains(&(d.vid, d.pid)) && d.usage_page >= 0xff00 && d.input_len > 0) {
+        if started.elapsed() > Duration::from_secs(20) {
+            let _ = writeln!(s, "  (stopped: time limit)");
+            break;
+        }
+        let _ = writeln!(
+            s,
+            "  {:04x}:{:04x} {:04x}:{:04x} in={} if={}",
+            info.vid,
+            info.pid,
+            info.usage_page,
+            info.usage,
+            info.input_len,
+            info.interface.map(|i| i.to_string()).unwrap_or("-".into())
+        );
+        let Some(dev) = HidDevice::open_read(info) else {
+            let _ = writeln!(s, "    cannot open");
+            continue;
+        };
+        let t = Instant::now();
+        let mut n = 0;
+        while t.elapsed() < Duration::from_millis(2500) && n < 6 {
+            let r = dev.read(250);
+            if !r.is_empty() {
+                let _ = writeln!(s, "    {}", hid::hex(&r, 40));
+                n += 1;
+            }
+        }
+        if n == 0 {
+            let _ = writeln!(s, "    (nothing in 2.5 s)");
         }
     }
     s

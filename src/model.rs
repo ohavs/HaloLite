@@ -100,4 +100,6 @@ pub struct Unread {
     pub vid: u16,
     pub pid: u16,
     pub bluetooth: bool,
+    /// Known to be a wired device: nothing to read.
+    pub wired: bool,
 }
