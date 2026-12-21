@@ -169,6 +169,60 @@ pub mod rapoo {
     }
 }
 
+pub mod rapoo_query {
+    //! Rapoo MT760 (24AE:1870) vendor channel FF00:000E. Battery request: output report
+    //! BA A5 AA 00 00 00 00 00 .. (32 bytes); the answer is read with GetInputReport(0xBA):
+    //! status 01 ready / 02 busy, then 1 discharging / 2 charging, then percent.
+    //! Source: ToxesFoxes/rapoo-tray PROTOCOL.md (MIT), reverse-engineered from
+    //! RapooOfficeDev.exe and verified on the mouse.
+
+    pub const REPORT: u8 = 0xba;
+    pub const LEN: usize = 32;
+
+    pub fn request() -> Vec<u8> {
+        let mut r = vec![0u8; LEN];
+        r[0] = REPORT;
+        r[1] = 0xa5;
+        r[2] = 0xaa;
+        r
+    }
+
+    pub enum Reply {
+        Busy,
+        /// The mouse is asleep or off.
+        Offline,
+        Level(u8, bool),
+    }
+
+    /// Windows may return the report with or without its id in front.
+    pub fn parse(r: &[u8]) -> Option<Reply> {
+        let b = if r.first() == Some(&REPORT) { &r[1..] } else { r };
+        if b.len() < 3 {
+            return None;
+        }
+        match (b[0], b[1]) {
+            (0x02, _) => Some(Reply::Busy),
+            (0x01, 0) => Some(Reply::Offline),
+            (0x01, s @ (1 | 2)) => Some(Reply::Level(b[2].min(100), s == 2)),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn replies() {
+            assert!(matches!(parse(&[0xba, 1, 1, 88, 0]), Some(Reply::Level(88, false))));
+            assert!(matches!(parse(&[1, 2, 40, 0]), Some(Reply::Level(40, true))));
+            assert!(matches!(parse(&[0xba, 2, 0, 0]), Some(Reply::Busy)));
+            assert!(matches!(parse(&[0xba, 1, 0, 0]), Some(Reply::Offline)));
+            assert!(parse(&[0xba, 7, 1, 50]).is_none());
+            assert_eq!(request()[..4], [0xba, 0xa5, 0xaa, 0]);
+        }
+    }
+}
+
 pub mod semico {
     //! SEMICO keyboard receivers (VID 1A2C): 65-byte vendor reports. The status query
     //! [00][AA 55 CC 33 0E] is answered with AA 55 CC 33 0E LL SS (LL percent, SS 0 offline).

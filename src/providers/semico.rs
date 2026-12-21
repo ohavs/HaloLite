@@ -2,10 +2,9 @@
 //! 65-byte vendor collection. Only that query is written; the reply must echo it.
 //!
 //! Source: HaloBattery SemicoProvider.cs (providers/semico.py, #576), citing BatteryHub
-//! drivers/semico.cpp and openajazz PROTOCOL.md. The known dongle (8FFF) answers on
-//! interface 0, FF02:0002; other receivers of the family put the same 65-byte channel on
-//! another vendor page (for example FF01:0001 on interface 2), so every vendor collection
-//! with 65-byte input and output reports is tried, the known one first.
+//! drivers/semico.cpp and openajazz PROTOCOL.md. Only the documented channel (interface 0,
+//! FF02:0002) is used: other vendor collections of 1A2C receivers (for example 7FFF) have no
+//! known protocol and may be firmware channels.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -44,7 +43,8 @@ pub fn poll(ctx: &mut Ctx, owned: &mut HashSet<(u16, u16)>) -> Vec<Device> {
         .hid
         .iter()
         .filter(|d| d.vid == VID && d.usage_page >= 0xff00 && d.input_len >= 7 && d.output_len >= 6)
-        .filter(|d| (d.usage_page == 0xff02 && d.usage == 2) || (d.input_len >= 65 && d.output_len >= 65))
+        // Only the documented channel: other vendor collections may be firmware channels.
+        .filter(|d| d.usage_page == 0xff02 && d.usage == 2 && d.interface.unwrap_or(0) == 0)
         .cloned()
         .collect();
     candidates.sort_by_key(|d| (d.usage_page != 0xff02, d.pid != 0x8fff));
