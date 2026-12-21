@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "halo-lite"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "fontdue",
  "raw-window-handle",

@@ -66,7 +66,8 @@ fn main() {
         }
         w.set_version("0.2.0".into());
         w.set_autostart(true);
-        w.set_per_device(dark);
+        let alerts: Vec<(&Device, model::Alert)> = devices.iter().take(3).map(|d| (d, model::DEFAULT_ALERT)).collect();
+        w.set_alerts(ui::alert_items(&alerts));
         win.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
         let (pw, ph) = ((480.0 * scale) as u32, ((if dark { 1240.0 } else { 930.0 }) * scale) as u32);
         win.set_size(PhysicalSize::new(pw, ph));

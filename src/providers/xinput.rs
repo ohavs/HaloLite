@@ -127,7 +127,12 @@ pub fn poll(ctx: &mut Ctx, owned: &mut HashSet<(u16, u16)>) -> Vec<Device> {
                 let level = [5u8, 20, 55, 100][grade as usize];
                 Device::new(key, name, Kind::Gamepad, Some(level), "XInput").approximate(true)
             }
-            (true, 1) => Device::new(key, name, Kind::Gamepad, None, "XInput").charging(true),
+            // "Wired" is also what 2.4 GHz dongles in Xbox 360 mode report: there is no level
+            // and no charging state to show. Left out, the pad is listed as found without a level.
+            (true, 1) => {
+                ctx.note("  slot reports a wired pad: no battery data (dongles in Xbox 360 mode do this)");
+                continue;
+            }
             _ => Device::new(key, name, Kind::Gamepad, None, "XInput"),
         };
         out.push(dev);

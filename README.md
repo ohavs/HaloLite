@@ -4,11 +4,12 @@ A lightweight Windows app (Rust) that shows the battery of your wireless devices
 mice and keyboards (branded or not), controllers, Bluetooth headphones and your phone.
 
 - **App window:** opens from the Start menu. It lists every device and its level, the input
-  devices that were found but didn't report a battery, settings (Start with Windows, tray
-  icon mode) and updates. Closing it keeps HaloLite running in the tray. The UI uses
+  devices that were found but didn't report a battery, low-battery alerts (a threshold per
+  device, any percentage), Start with Windows and updates. Closing it keeps HaloLite running in the tray. The UI uses
   [Slint](https://slint.dev) with its Windows 11 *fluent* style and [Lucide](https://lucide.dev) icons.
-- **Tray:** one icon per device (a thin ring and the percentage), or a single summary icon.
-  Hover for a tooltip, click for a flyout, double-click to open the window.
+- **Tray:** one icon (a ring and the percentage of the device lowest on battery). Hover for a
+  tooltip, click for a flyout with every device, double-click to open the window.
+- **Alerts:** a Windows notification when a device drops to its threshold (default 20%).
 - **Colours:** green while charging, amber at 30% or less, red at 20% or less. A device that
   stopped answering (an asleep mouse) keeps its last value, greyed, for 10 minutes.
 - **Right-click menu:** Open HaloLite, Refresh now, Install update (when there is one), Exit.

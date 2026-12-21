@@ -1,7 +1,7 @@
 // HaloLite app window: Windows 11 "fluent" widgets from Slint's std-widgets,
 // Lucide icons (ISC, see icons/LICENSE-lucide.txt), laid out like the Settings app.
 
-import { Button, Switch, ScrollView, Palette, Spinner } from "std-widgets.slint";
+import { Button, Switch, ScrollView, Palette, Spinner, SpinBox } from "std-widgets.slint";
 export { Palette }
 
 export struct DeviceItem {
@@ -14,6 +14,14 @@ export struct DeviceItem {
     level-text: string,
     charging: bool,
     asleep: bool,
+}
+
+export struct AlertItem {
+    key: string,
+    name: string,
+    kind: int,
+    on: bool,
+    below: int,
 }
 
 export struct UnreadItem {
@@ -217,7 +225,7 @@ export component AppWindow inherits Window {
     in property <[UnreadItem]> unread;
     in property <bool> refreshing;
     in property <bool> autostart;
-    in property <bool> per-device;
+    in property <[AlertItem]> alerts;
     in property <string> version;
     // 0 idle, 1 checking, 2 up to date, 3 available, 4 downloading, 5 failed
     in property <int> update-state;
@@ -228,7 +236,7 @@ export component AppWindow inherits Window {
 
     callback refresh();
     callback autostart-toggled(bool);
-    callback per-device-toggled(bool);
+    callback alert-changed(string, bool, int);
     callback check-update();
     callback install-update();
     callback copy-report();
@@ -382,13 +390,6 @@ export component AppWindow inherits Window {
                         checked: root.autostart;
                         toggled(on) => { root.autostart-toggled(on); }
                     }
-                    Divider { }
-                    SettingRow {
-                        title: "Tray icon for each device";
-                        description: root.per-device ? "A battery ring per device in the taskbar" : "One icon, for the device lowest on battery";
-                        checked: root.per-device;
-                        toggled(on) => { root.per-device-toggled(on); }
-                    }
                     if root.unread.length == 0: Divider { }
                     if root.unread.length == 0: HorizontalLayout {
                         height: 64px;
@@ -417,6 +418,60 @@ export component AppWindow inherits Window {
                                 colorize-icon: true;
                                 enabled: root.report-state != 1;
                                 clicked => { root.copy-report(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- low battery alerts
+            if root.alerts.length > 0: VerticalLayout {
+                spacing: 8px;
+                SectionTitle { text: "Low battery alerts"; }
+                Card {
+                    VerticalLayout {
+                        for a[i] in root.alerts: VerticalLayout {
+                            if i > 0: Divider { }
+                            HorizontalLayout {
+                                height: 60px;
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 14px;
+                                Icon {
+                                    kind: a.kind;
+                                    tint: Look.sub;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    Text { text: a.name; color: Look.text; overflow: elide; }
+                                    Text {
+                                        text: a.on ? "Notify at " + a.below + "% or less" : "No notification";
+                                        font-size: 12px;
+                                        color: Look.sub;
+                                        overflow: elide;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    SpinBox {
+                                        width: 96px;
+                                        minimum: 1;
+                                        maximum: 99;
+                                        value: a.below;
+                                        enabled: a.on;
+                                        edited(v) => { root.alert-changed(a.key, a.on, v); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Switch {
+                                        checked: a.on;
+                                        toggled => { root.alert-changed(a.key, self.checked, a.below); }
+                                    }
+                                }
                             }
                         }
                     }

@@ -1,14 +1,17 @@
 //! Settings file, autostart and the Windows theme.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::*;
 
-#[derive(Clone, Copy)]
+pub use crate::model::{Alert, DEFAULT_ALERT};
+
+#[derive(Clone, Default)]
 pub struct Settings {
-    /// One tray icon per device (true) or a single summary icon (false).
-    pub per_device: bool,
+    /// Per device key; devices not listed use DEFAULT_ALERT.
+    pub alerts: HashMap<String, Alert>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -19,17 +22,32 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Settings {
-        let per_device = path()
+        let v = path()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("per_device").and_then(|b| b.as_bool()))
-            .unwrap_or(true);
-        Settings { per_device }
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let mut alerts = HashMap::new();
+        if let Some(map) = v.as_ref().and_then(|v| v.get("alerts")).and_then(|a| a.as_object()) {
+            for (key, a) in map {
+                let on = a.get("on").and_then(|b| b.as_bool()).unwrap_or(DEFAULT_ALERT.on);
+                let below = a.get("below").and_then(|n| n.as_u64()).unwrap_or(DEFAULT_ALERT.below as u64).min(100) as u8;
+                alerts.insert(key.clone(), Alert { on, below });
+            }
+        }
+        Settings { alerts }
+    }
+
+    pub fn alert(&self, key: &str) -> Alert {
+        self.alerts.get(key).copied().unwrap_or(DEFAULT_ALERT)
     }
 
     pub fn save(&self) {
         if let Some(p) = path() {
-            let _ = std::fs::write(p, serde_json::json!({ "per_device": self.per_device }).to_string());
+            let alerts: serde_json::Map<String, serde_json::Value> = self
+                .alerts
+                .iter()
+                .map(|(k, a)| (k.clone(), serde_json::json!({ "on": a.on, "below": a.below })))
+                .collect();
+            let _ = std::fs::write(p, serde_json::json!({ "alerts": alerts }).to_string());
         }
     }
 }

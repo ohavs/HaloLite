@@ -71,6 +71,20 @@ pub fn device_items(list: &[(&Device, bool)]) -> ModelRc<DeviceItem> {
     ModelRc::new(VecModel::from(items))
 }
 
+pub fn alert_items(list: &[(&Device, crate::model::Alert)]) -> ModelRc<AlertItem> {
+    let items: Vec<AlertItem> = list
+        .iter()
+        .map(|(d, a)| AlertItem {
+            key: SharedString::from(d.key.as_str()),
+            name: SharedString::from(d.name.as_str()),
+            kind: kind_index(d.kind),
+            on: a.on,
+            below: a.below as i32,
+        })
+        .collect();
+    ModelRc::new(VecModel::from(items))
+}
+
 pub fn unread_items(list: &[Unread]) -> ModelRc<UnreadItem> {
     let items: Vec<UnreadItem> = list
         .iter()

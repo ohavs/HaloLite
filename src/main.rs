@@ -94,6 +94,8 @@ struct App {
     updates: Sender<UpdateReq>,
     pending_update: Option<update::Release>,
     update_balloon_shown: bool,
+    /// Devices already notified for being low (cleared once above the threshold or charging).
+    alerted: std::collections::HashSet<String>,
     // ---- app window
     ui: ui::AppWindow,
     unread: Vec<Unread>,
@@ -249,18 +251,11 @@ impl App {
         Theme::new(settings::theme().0)
     }
 
-    /// Bring tray icons in line with the device list and the display mode.
+    /// One tray icon: the device lowest on battery; the tooltip and the flyout list all of them.
     fn refresh_icons(&mut self, force_add: bool) {
         let theme = self.taskbar_theme();
         let size = icon_size();
-        let mut wanted: Vec<(String, Option<usize>)> = Vec::new();
-        if self.settings.per_device && !self.devices.is_empty() {
-            for (i, t) in self.devices.iter().enumerate() {
-                wanted.push((t.device.key.clone(), Some(i)));
-            }
-        } else {
-            wanted.push(("__summary".into(), None));
-        }
+        let wanted: Vec<(String, Option<usize>)> = vec![("__summary".into(), None)];
 
         // Remove icons no longer wanted.
         let keep: Vec<&String> = wanted.iter().map(|(k, _)| k).collect();
@@ -320,6 +315,39 @@ impl App {
             notify(self.hwnd, id, icon, &tip, add);
             self.icons.insert(key, (id, icon));
         }
+    }
+
+    /// Notify once when a device drops to its alert threshold.
+    fn check_alerts(&mut self) {
+        let mut low = Vec::new();
+        for t in &self.devices {
+            let d = &t.device;
+            let rule = self.settings.alert(&d.key);
+            match d.level {
+                Some(l) if rule.on && !d.charging && !t.asleep() && l <= rule.below => {
+                    if self.alerted.insert(d.key.clone()) {
+                        low.push(format!("{} is at {l}%", d.name));
+                    }
+                }
+                Some(_) if !t.asleep() => {
+                    self.alerted.remove(&d.key);
+                }
+                _ => {}
+            }
+        }
+        if !low.is_empty() {
+            self.balloon("Low battery", &low.join("\n"));
+        }
+    }
+
+    fn set_alert(&mut self, key: &str, on: bool, below: i32) {
+        let alert = settings::Alert { on, below: below.clamp(1, 99) as u8 };
+        self.settings.alerts.insert(key.to_string(), alert);
+        self.settings.save();
+        // A new threshold may apply right away.
+        self.alerted.remove(key);
+        self.check_alerts();
+        self.redraw();
     }
 
     fn merge(&mut self, fresh: Vec<Device>) {
@@ -391,7 +419,13 @@ impl App {
         self.ui.set_unread(ui::unread_items(&self.unread));
         self.ui.set_refreshing(self.refreshing);
         self.ui.set_autostart(self.autostart);
-        self.ui.set_per_device(self.settings.per_device);
+        let alerts: Vec<(&Device, settings::Alert)> = self
+            .devices
+            .iter()
+            .filter(|t| t.device.level.is_some())
+            .map(|t| (&t.device, self.settings.alert(&t.device.key)))
+            .collect();
+        self.ui.set_alerts(ui::alert_items(&alerts));
         ui::set_update(&self.ui, &self.upd);
         ui::set_report(&self.ui, self.report);
     }
@@ -410,12 +444,6 @@ impl App {
         self.redraw();
     }
 
-    fn set_per_device(&mut self, on: bool) {
-        self.settings.per_device = on;
-        self.settings.save();
-        self.refresh_icons(false);
-        self.redraw();
-    }
 
     fn check_update(&mut self) {
         if !matches!(self.upd, ui::UpdState::Checking | ui::UpdState::Downloading(_)) {
@@ -621,8 +649,8 @@ fn wire_ui(ui: &ui::AppWindow) {
     ui.on_autostart_toggled(|on| {
         with_app(|app| app.set_autostart(on));
     });
-    ui.on_per_device_toggled(|on| {
-        with_app(|app| app.set_per_device(on));
+    ui.on_alert_changed(|key, on, below| {
+        with_app(|app| app.set_alert(&key, on, below));
     });
     ui.on_check_update(|| {
         with_app(|app| app.check_update());
@@ -659,6 +687,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     app.merge(devices);
                     app.unread = unread;
                     app.refreshing = false;
+                    app.check_alerts();
                     app.refresh_icons(false);
                     app.redraw();
                 });
@@ -1040,6 +1069,7 @@ fn main() {
             updates: spawn_updater(hwnd),
             pending_update: None,
             update_balloon_shown: false,
+            alerted: Default::default(),
             ui: window.clone_strong(),
             unread: Vec::new(),
             upd: ui::UpdState::Idle,

@@ -103,3 +103,13 @@ pub struct Unread {
     /// Known to be a wired device: nothing to read.
     pub wired: bool,
 }
+
+/// Low-battery alert of one device.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Alert {
+    pub on: bool,
+    /// Notify when the level drops to this percentage or below.
+    pub below: u8,
+}
+
+pub const DEFAULT_ALERT: Alert = Alert { on: true, below: 20 };
