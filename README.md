@@ -47,6 +47,7 @@ GitHub Actions builds the exe on Windows and publishes Release `v<version>` with
 | Standard HID battery (06:20 / 85:65) | Any device that follows the HID spec, including nested fields in mouse/keyboard collections |
 | XInput + Windows.Gaming.Input | Controllers in Xbox mode (percentage when the driver reports one, otherwise a grade) |
 | DualShock 4 / DualSense input report | Sony pads and clones in "PS4 mode" |
+| Flydigi Space Station service pipe, or the dongle in DInput mode (04B4:2412) | Flydigi Vader 4 / Apex 4 family |
 | Windows Bluetooth battery property | Headphones, phones, BLE mice and keyboards |
 | Phone Link companion card | Your phone, as Phone Link shows it |
 

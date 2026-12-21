@@ -4,6 +4,7 @@
 
 pub mod bluetooth;
 pub mod compx;
+pub mod flydigi;
 pub mod logitech;
 pub mod phonelink;
 pub mod playstation;
@@ -46,13 +47,14 @@ pub fn poll_all() -> (Vec<Device>, Vec<Unread>, Vec<String>) {
     let mut owned: HashSet<(u16, u16)> = HashSet::new();
 
     type Reader = fn(&mut Ctx, &mut HashSet<(u16, u16)>) -> Vec<Device>;
-    let readers: [(&str, Reader); 11] = [
+    let readers: [(&str, Reader); 12] = [
         ("logitech", logitech::poll),
         ("compx", compx::poll),
         ("yichip", yichip::poll),
         ("telink", telink::poll),
         ("rapoo", rapoo::poll),
         ("semico", semico::poll),
+        ("flydigi", flydigi::poll),
         ("playstation", playstation::poll),
         ("xinput", xinput::poll),
         ("standard-hid", standard::poll),

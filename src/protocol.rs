@@ -223,6 +223,168 @@ pub mod rapoo_query {
     }
 }
 
+pub mod flydigi {
+    //! Flydigi Vader 4 (Pro) family. Source: fuyue521/Wireless-Device-Battery-Monitor-CN PR #7
+    //! (GPL-3.0) drivers/flydigi_vader4.cpp, which cites wutong233/flydigi-battery,
+    //! oneday5799/PeriTray and Jackwmtr/flydigi-apex4-linux.
+    //!
+    //! 1. Flydigi Space Station service pipe \\.\pipe\fcs.sock (works in any pad mode):
+    //!    "FDG_PROTOCOL\n" + u32le(len) + protobuf IpcCommand{cmdId = 4097}; the reply is
+    //!    "FDG_PROTOCOL\n" + u32le(len) + protobuf IpcResult: field 5 -> repeated field 1
+    //!    DeviceInfo {2: category (1 gamepad), 3: connection, 9: battery 0..6}.
+    //! 2. DInput mode (04B4:2412), vendor collection FFA0: output report 05 EC + 10 zeros;
+    //!    the reply in the 04 input stream echoes EC at byte 15 (14 without the id) and the
+    //!    level 0..5 (6 = charging) sits four bytes before the echo.
+
+    pub const PIPE_HEAD: &[u8] = b"FDG_PROTOCOL\n";
+    const REQUEST: [u8; 5] = [0x08, 0x81, 0x20, 0x1a, 0x00];
+
+    pub fn pipe_request() -> Vec<u8> {
+        let mut f = PIPE_HEAD.to_vec();
+        f.extend_from_slice(&(REQUEST.len() as u32).to_le_bytes());
+        f.extend_from_slice(&REQUEST);
+        f
+    }
+
+    fn varint(b: &[u8], i: &mut usize) -> Option<u64> {
+        let mut out = 0u64;
+        for shift in (0..64).step_by(7) {
+            let c = *b.get(*i)?;
+            *i += 1;
+            out |= ((c & 0x7f) as u64) << shift;
+            if c & 0x80 == 0 {
+                return Some(out);
+            }
+        }
+        None
+    }
+
+    /// (field number, varint value or (offset, len) of a length-delimited field).
+    enum Field {
+        Int(u32, u64),
+        Bytes(u32, usize, usize),
+        Other,
+    }
+
+    fn next(b: &[u8], i: &mut usize) -> Option<Field> {
+        if *i >= b.len() {
+            return None;
+        }
+        let key = varint(b, i)?;
+        let (num, wire) = ((key >> 3) as u32, key & 7);
+        Some(match wire {
+            0 => Field::Int(num, varint(b, i)?),
+            2 => {
+                let len = varint(b, i)? as usize;
+                if len > b.len() - *i {
+                    return None;
+                }
+                let f = Field::Bytes(num, *i, len);
+                *i += len;
+                f
+            }
+            5 => {
+                *i = i.checked_add(4).filter(|&n| n <= b.len())?;
+                Field::Other
+            }
+            1 => {
+                *i = i.checked_add(8).filter(|&n| n <= b.len())?;
+                Field::Other
+            }
+            _ => return None,
+        })
+    }
+
+    /// Payload of a complete pipe frame, or None while incomplete / not this protocol.
+    pub fn pipe_payload(buf: &[u8]) -> Option<&[u8]> {
+        let h = PIPE_HEAD.len();
+        if buf.len() < h + 4 || &buf[..h] != PIPE_HEAD {
+            return None;
+        }
+        let len = u32::from_le_bytes([buf[h], buf[h + 1], buf[h + 2], buf[h + 3]]) as usize;
+        buf.get(h + 4..h + 4 + len)
+    }
+
+    /// (level 0..6, connection) of the first gamepad in an IpcResult.
+    pub fn parse_pipe(payload: &[u8]) -> Option<(u8, u8)> {
+        let mut i = 0;
+        let list = loop {
+            match next(payload, &mut i)? {
+                Field::Bytes(5, off, len) => break &payload[off..off + len],
+                _ => continue,
+            }
+        };
+        let mut j = 0;
+        while let Some(f) = next(list, &mut j) {
+            let Field::Bytes(1, off, len) = f else { continue };
+            let dev = &list[off..off + len];
+            let (mut category, mut conn, mut level) = (None, 0u8, None);
+            let mut k = 0;
+            while let Some(d) = next(dev, &mut k) {
+                match d {
+                    Field::Int(2, v) => category = Some(v),
+                    Field::Int(3, v) => conn = v as u8,
+                    Field::Int(9, v) => level = Some(v),
+                    _ => {}
+                }
+            }
+            if category == Some(1) {
+                return level.filter(|&l| l <= 6).map(|l| (l as u8, conn));
+            }
+        }
+        None
+    }
+
+    pub fn dinput_request() -> Vec<u8> {
+        let mut r = vec![0u8; 12];
+        r[0] = 0x05;
+        r[1] = 0xec;
+        r
+    }
+
+    /// Level 0..6 from a 04 input report answering the EC query.
+    pub fn parse_dinput(r: &[u8]) -> Option<u8> {
+        let echo = if r.first() == Some(&0x04) { 15 } else { 14 };
+        if r.len() <= echo || r[echo] != 0xec || r[echo - 4] > 6 {
+            return None;
+        }
+        Some(r[echo - 4])
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn pipe() {
+            assert_eq!(&pipe_request()[..13], b"FDG_PROTOCOL\n");
+            assert_eq!(&pipe_request()[13..], &[5, 0, 0, 0, 0x08, 0x81, 0x20, 0x1a, 0x00]);
+            // IpcResult { 1: 0, 5: { 1: DeviceInfo { 2: 1, 3: 2, 9: 4 } } }
+            let dev = [0x10, 1, 0x18, 2, 0x48, 4];
+            let mut list = vec![0x0a, dev.len() as u8];
+            list.extend_from_slice(&dev);
+            let mut payload = vec![0x08, 0, 0x2a, list.len() as u8];
+            payload.extend_from_slice(&list);
+            assert_eq!(parse_pipe(&payload), Some((4, 2)));
+            let mut frame = PIPE_HEAD.to_vec();
+            frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            assert!(pipe_payload(&frame).is_none());
+            frame.extend_from_slice(&payload);
+            assert_eq!(pipe_payload(&frame), Some(&payload[..]));
+        }
+        #[test]
+        fn dinput() {
+            let mut r = vec![0u8; 20];
+            r[0] = 0x04;
+            r[11] = 3;
+            r[15] = 0xec;
+            assert_eq!(parse_dinput(&r), Some(3));
+            assert_eq!(parse_dinput(&r[1..]), Some(3));
+            r[15] = 0;
+            assert_eq!(parse_dinput(&r), None);
+        }
+    }
+}
+
 pub mod semico {
     //! SEMICO keyboard receivers (VID 1A2C): 65-byte vendor reports. The status query
     //! [00][AA 55 CC 33 0E] is answered with AA 55 CC 33 0E LL SS (LL percent, SS 0 offline).
