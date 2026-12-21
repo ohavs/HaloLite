@@ -1,15 +1,25 @@
-//! "Scan report": every HID collection on the machine plus what each reader saw.
-//! It is what to send when a device is not detected.
+//! Diagnostic report: what each reader saw, every HID collection on the machine, and the
+//! feature reports the unread input devices answer to. It is what to send when a device
+//! shows up without a battery level.
 
+use std::collections::HashSet;
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use crate::hid;
+use crate::hid::{self, HidDevice};
 use crate::model::Device;
+use crate::providers::Unread;
 
-pub fn report(devices: &[Device], log: &[String]) -> Option<PathBuf> {
+/// Feature report ids worth asking an unknown device for (the low range plus ids that
+/// known battery protocols use).
+const PROBE_IDS: &[u8] = &[
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0x10, 0x11, 0x13, 0x20, 0x51, 0x55, 0x5a, 0xa0, 0xb0, 0xba, 0xf0, 0xf7,
+    0xfa, 0xfd, 0xfe, 0xff,
+];
+
+pub fn text(devices: &[Device], unread: &[Unread], log: &[String]) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "HaloLite {} scan report", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(s, "HaloLite {} diagnostic report", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(s, "\n== Devices read ({}) ==", devices.len());
     for d in devices {
         let _ = writeln!(
@@ -22,15 +32,28 @@ pub fn report(devices: &[Device], log: &[String]) -> Option<PathBuf> {
             d.source
         );
     }
+    let _ = writeln!(s, "\n== Input devices without a battery level ({}) ==", unread.len());
+    for u in unread {
+        let _ = writeln!(
+            s,
+            "  {:04x}:{:04x}  {:<10} {}{}",
+            u.vid,
+            u.pid,
+            u.kind.label(),
+            u.name,
+            if u.bluetooth { "  (bluetooth)" } else { "" }
+        );
+    }
     let _ = writeln!(s, "\n== Reader log ==");
     for l in log {
         let _ = writeln!(s, "  {l}");
     }
-    let _ = writeln!(s, "\n== HID collections ==");
-    let _ = writeln!(s, "  VID:PID    page:usage  in/out/feat  if  bt  product");
+
     let mut all = hid::enumerate();
     all.sort_by_key(|d| (d.vid, d.pid, d.interface, d.usage_page, d.usage));
-    for d in all {
+    let _ = writeln!(s, "\n== HID collections ==");
+    let _ = writeln!(s, "  VID:PID    page:usage  in/out/feat  if  bt  product");
+    for d in &all {
         let _ = writeln!(
             s,
             "  {:04x}:{:04x}  {:04x}:{:04x}  {:>3}/{:>3}/{:>4}  {:>2}  {:<3} {}",
@@ -46,7 +69,44 @@ pub fn report(devices: &[Device], log: &[String]) -> Option<PathBuf> {
             d.product
         );
     }
-    let path = std::env::temp_dir().join("HaloLite-scan.txt");
-    std::fs::write(&path, s).ok()?;
-    Some(path)
+
+    // Feature reports of the unread devices: read-only GET_REPORT requests.
+    let wanted: HashSet<(u16, u16)> = unread.iter().map(|u| (u.vid, u.pid)).collect();
+    let _ = writeln!(s, "\n== Feature reports of devices without a level ==");
+    let started = Instant::now();
+    for info in all.iter().filter(|d| wanted.contains(&(d.vid, d.pid)) && d.feature_len > 0) {
+        if started.elapsed() > Duration::from_secs(20) {
+            let _ = writeln!(s, "  (stopped: time limit)");
+            break;
+        }
+        let _ = writeln!(
+            s,
+            "  {:04x}:{:04x} {:04x}:{:04x} feat={} if={}",
+            info.vid,
+            info.pid,
+            info.usage_page,
+            info.usage,
+            info.feature_len,
+            info.interface.map(|i| i.to_string()).unwrap_or("-".into())
+        );
+        let Some(dev) = HidDevice::open_query(info) else {
+            let _ = writeln!(s, "    cannot open");
+            continue;
+        };
+        let mut slow = 0;
+        for &id in PROBE_IDS {
+            let t = Instant::now();
+            if let Some(buf) = dev.get_feature(id, info.feature_len) {
+                let _ = writeln!(s, "    id {id:02x}: {}", hid::hex(&buf, 64));
+            }
+            if t.elapsed() > Duration::from_millis(400) {
+                slow += 1;
+                if slow >= 3 {
+                    let _ = writeln!(s, "    (device is slow to answer; stopped)");
+                    break;
+                }
+            }
+        }
+    }
+    s
 }

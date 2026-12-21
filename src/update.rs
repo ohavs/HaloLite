@@ -124,26 +124,27 @@ pub fn get(url: &str, limit: usize) -> Option<Vec<u8>> {
 
 pub use crate::protocol::version::is_newer;
 
-/// The latest release, if it is newer than this build.
-pub fn check() -> Option<Release> {
-    let body = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 2 << 20)?;
-    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    let tag = v.get("tag_name")?.as_str()?.to_string();
+/// The latest release if it is newer than this build; Err when GitHub can't be reached.
+pub fn check() -> Result<Option<Release>, String> {
+    let body = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 2 << 20).ok_or("could not reach GitHub")?;
+    let v: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "unexpected answer from GitHub")?;
+    let tag = v.get("tag_name").and_then(|t| t.as_str()).ok_or("unexpected answer from GitHub")?.to_string();
     if !is_newer(&tag, env!("CARGO_PKG_VERSION")) {
-        return None;
+        return Ok(None);
     }
-    let assets = v.get("assets")?.as_array()?;
+    let empty = Vec::new();
+    let assets = v.get("assets").and_then(|a| a.as_array()).unwrap_or(&empty);
     let url_of = |name: &str| {
         assets
             .iter()
             .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name))
             .and_then(|a| a.get("browser_download_url")?.as_str().map(str::to_string))
     };
-    Some(Release {
+    Ok(Some(Release {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
-        exe_url: url_of(ASSET)?,
+        exe_url: url_of(ASSET).ok_or("the new release has no HaloLite.exe yet")?,
         sha_url: url_of(&format!("{ASSET}.sha256")),
-    })
+    }))
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {

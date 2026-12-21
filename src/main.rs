@@ -8,6 +8,7 @@ mod providers;
 mod render;
 mod scan;
 mod settings;
+mod ui;
 mod update;
 
 use std::cell::RefCell;
@@ -26,7 +27,8 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use model::{Device, Kind};
+use model::{Device, Kind, Unread};
+use slint::ComponentHandle;
 use render::{Fonts, Theme};
 use settings::Settings;
 
@@ -36,15 +38,13 @@ const WM_SCAN_DONE: u32 = WM_APP + 3;
 const WM_UPDATE_FOUND: u32 = WM_APP + 4;
 const WM_UPDATE_NONE: u32 = WM_APP + 5;
 const WM_UPDATE_DONE: u32 = WM_APP + 6;
+/// Sent by a second launch: open the window.
+const WM_SHOW_APP: u32 = WM_APP + 7;
+const WM_UPDATE_FAILED: u32 = WM_APP + 8;
 
 const ID_SHOW: usize = 1;
 const ID_REFRESH: usize = 2;
-const ID_PER_DEVICE: usize = 3;
-const ID_SINGLE: usize = 4;
-const ID_AUTOSTART: usize = 5;
-const ID_SCAN: usize = 6;
 const ID_EXIT: usize = 9;
-const ID_CHECK_UPDATE: usize = 10;
 const ID_INSTALL_UPDATE: usize = 11;
 const NIN_BALLOONUSERCLICK_CODE: u32 = WM_USER + 5;
 /// Automatic update check interval.
@@ -67,6 +67,7 @@ enum UpdateReq {
 
 struct PollResult {
     devices: Vec<Device>,
+    unread: Vec<Unread>,
 }
 
 struct Tracked {
@@ -82,7 +83,7 @@ impl Tracked {
 
 struct App {
     hwnd: HWND,
-    flyout: HWND,
+    flyout: ui::Flyout,
     settings: Settings,
     fonts: Fonts,
     devices: Vec<Tracked>,
@@ -93,6 +94,13 @@ struct App {
     updates: Sender<UpdateReq>,
     pending_update: Option<update::Release>,
     update_balloon_shown: bool,
+    // ---- app window
+    ui: ui::AppWindow,
+    unread: Vec<Unread>,
+    upd: ui::UpdState,
+    report: ui::ReportState,
+    refreshing: bool,
+    autostart: bool,
 }
 
 thread_local! {
@@ -355,9 +363,73 @@ impl App {
     }
 
     fn install_update(&mut self) {
+        if matches!(self.upd, ui::UpdState::Downloading(_)) {
+            return;
+        }
         if let Some(r) = self.pending_update.clone() {
-            self.balloon("HaloLite", &format!("Downloading version {}...", r.version));
+            if !self.window_visible() {
+                self.balloon("HaloLite", &format!("Downloading version {}...", r.version));
+            }
+            self.upd = ui::UpdState::Downloading(r.version.clone());
+            self.redraw();
             let _ = self.updates.send(UpdateReq::Install(r));
+        }
+    }
+
+    fn window_visible(&self) -> bool {
+        let w = self.ui.window();
+        w.is_visible() && !w.is_minimized()
+    }
+
+    /// Push the whole state into the window (cheap: a few small models).
+    fn redraw(&self) {
+        let rows: Vec<(&Device, bool)> = self.devices.iter().map(|t| (&t.device, t.asleep())).collect();
+        let items = ui::device_items(&rows);
+        self.ui.set_devices(items.clone());
+        self.flyout.set_devices(items);
+        self.flyout.set_refreshing(self.refreshing);
+        self.ui.set_unread(ui::unread_items(&self.unread));
+        self.ui.set_refreshing(self.refreshing);
+        self.ui.set_autostart(self.autostart);
+        self.ui.set_per_device(self.settings.per_device);
+        ui::set_update(&self.ui, &self.upd);
+        ui::set_report(&self.ui, self.report);
+    }
+
+    fn refresh_now(&mut self) {
+        if !self.refreshing {
+            self.refreshing = true;
+            let _ = self.tx.send(Req::Poll);
+            self.redraw();
+        }
+    }
+
+    fn set_autostart(&mut self, on: bool) {
+        settings::set_autostart(on);
+        self.autostart = settings::autostart_enabled();
+        self.redraw();
+    }
+
+    fn set_per_device(&mut self, on: bool) {
+        self.settings.per_device = on;
+        self.settings.save();
+        self.refresh_icons(false);
+        self.redraw();
+    }
+
+    fn check_update(&mut self) {
+        if !matches!(self.upd, ui::UpdState::Checking | ui::UpdState::Downloading(_)) {
+            self.upd = ui::UpdState::Checking;
+            let _ = self.updates.send(UpdateReq::Check { manual: true });
+            self.redraw();
+        }
+    }
+
+    fn copy_report(&mut self) {
+        if self.report != ui::ReportState::Collecting {
+            self.report = ui::ReportState::Collecting;
+            let _ = self.tx.send(Req::Scan);
+            self.redraw();
         }
     }
 
@@ -365,125 +437,84 @@ impl App {
     fn build_menu(&mut self) -> Option<HMENU> {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return None };
-            let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(menu, MF_STRING, ID_SHOW, w!("Open HaloLite"));
+            let _ = SetMenuDefaultItem(menu, ID_SHOW as u32, 0);
+            let _ = AppendMenuW(menu, MF_STRING, ID_REFRESH, w!("Refresh now"));
             if let Some(r) = &self.pending_update {
                 let label = wide(&format!("Install update {}", r.version));
                 let _ = AppendMenuW(menu, MF_STRING, ID_INSTALL_UPDATE, PCWSTR(label.as_ptr()));
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
-            let _ = AppendMenuW(menu, MF_STRING, ID_SHOW, w!("Show devices"));
-            let _ = SetMenuDefaultItem(menu, ID_SHOW as u32, 0);
-            let _ = AppendMenuW(menu, MF_STRING, ID_REFRESH, w!("Refresh now"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING | check(self.settings.per_device),
-                ID_PER_DEVICE,
-                w!("One icon per device"),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING | check(!self.settings.per_device),
-                ID_SINGLE,
-                w!("Single summary icon"),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING | check(settings::autostart_enabled()),
-                ID_AUTOSTART,
-                w!("Start with Windows"),
-            );
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, ID_SCAN, w!("Scan report (for undetected devices)..."));
-            let check_label = wide(&format!("Check for updates (v{})", env!("CARGO_PKG_VERSION")));
-            let _ = AppendMenuW(menu, MF_STRING, ID_CHECK_UPDATE, PCWSTR(check_label.as_ptr()));
             let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
             Some(menu)
         }
     }
 
-    /// Decide what a click on the icon does; the window calls happen in `toggle_flyout`.
-    fn plan_flyout(&mut self, anchor: POINT) -> FlyoutPlan {
-        unsafe {
-            if IsWindowVisible(self.flyout).as_bool() {
-                return FlyoutPlan::Hide(self.flyout);
-            }
-            // A click on the icon first deactivates (hides) the flyout; don't reopen it at once.
-            if FLYOUT_HIDDEN_AT.get().map_or(false, |t| t.elapsed() < Duration::from_millis(300)) {
-                return FlyoutPlan::Nothing;
-            }
-            let monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let _ = GetMonitorInfoW(monitor, &mut mi);
-            let (mut dx, mut dy) = (96u32, 96u32);
-            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-            let scale = dx as f32 / 96.0;
+}
 
-            let theme = Theme::new(settings::theme().1);
-            let rows: Vec<render::FlyoutRow> = self
-                .devices
-                .iter()
-                .map(|t| render::FlyoutRow {
-                    device: &t.device,
-                    asleep: t.asleep(),
-                })
-                .collect();
-            let pm = render::flyout(scale, &rows, &theme, &self.fonts);
-            let (w, h) = (pm.width() as i32, pm.height() as i32);
-
-            // Sit next to the taskbar, by the tray, inside the work area.
-            let work = mi.rcWork;
-            let gap = (12.0 * scale) as i32;
-            let mut x = anchor.x - w / 2;
-            let mut y = if work.bottom < mi.rcMonitor.bottom {
-                work.bottom - h - gap
-            } else if work.top > mi.rcMonitor.top {
-                work.top + gap
-            } else {
-                anchor.y - h - gap
-            };
-            if work.right < mi.rcMonitor.right {
-                x = work.right - w - gap;
-                y = anchor.y - h / 2;
-            } else if work.left > mi.rcMonitor.left {
-                x = work.left + gap;
-                y = anchor.y - h / 2;
-            }
-            // max/min instead of clamp: clamp panics when the work area is smaller than the card.
-            x = x.min(work.right - w - gap).max(work.left + gap);
-            y = y.min(work.bottom - h - gap).max(work.top + gap);
-            FlyoutPlan::Show(self.flyout, pm, x, y)
+/// Where the flyout goes: next to the taskbar, by the tray, inside the work area.
+fn flyout_position(anchor: POINT, w: i32, h: i32) -> (i32, i32) {
+    unsafe {
+        let monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(monitor, &mut mi);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let scale = dx as f32 / 96.0;
+        let work = mi.rcWork;
+        let gap = (12.0 * scale) as i32;
+        let mut x = anchor.x - w / 2;
+        let mut y = if work.bottom < mi.rcMonitor.bottom {
+            work.bottom - h - gap
+        } else if work.top > mi.rcMonitor.top {
+            work.top + gap
+        } else {
+            anchor.y - h - gap
+        };
+        if work.right < mi.rcMonitor.right {
+            x = work.right - w - gap;
+            y = anchor.y - h / 2;
+        } else if work.left > mi.rcMonitor.left {
+            x = work.left + gap;
+            y = anchor.y - h / 2;
         }
+        // max/min instead of clamp: clamp panics when the work area is smaller than the card.
+        x = x.min(work.right - w - gap).max(work.left + gap);
+        y = y.min(work.bottom - h - gap).max(work.top + gap);
+        (x, y)
     }
 }
 
-enum FlyoutPlan {
-    Nothing,
-    Hide(HWND),
-    Show(HWND, tiny_skia::Pixmap, i32, i32),
-}
-
 /// Open or close the flyout. Window calls run with the state released: showing and
-/// activating the flyout makes Windows call back into the window procedures at once.
+/// activating a window makes Windows call back into window procedures at once.
 fn toggle_flyout(anchor: POINT) {
-    let Some(plan) = with_app(|app| app.plan_flyout(anchor)) else {
+    let Some(fly) = with_app(|app| app.flyout.clone_strong()) else {
         return;
     };
-    unsafe {
-        match plan {
-            FlyoutPlan::Nothing => {}
-            FlyoutPlan::Hide(flyout) => {
-                let _ = ShowWindow(flyout, SW_HIDE);
-            }
-            FlyoutPlan::Show(flyout, pm, x, y) => {
-                present_layered(flyout, &pm, x, y);
-                let _ = ShowWindow(flyout, SW_SHOW);
-                let _ = SetForegroundWindow(flyout);
-            }
-        }
+    if fly.window().is_visible() {
+        let _ = fly.hide();
+        return;
+    }
+    // A click on the icon first takes focus from (and hides) the flyout; don't reopen it at once.
+    if FLYOUT_HIDDEN_AT.get().map_or(false, |t| t.elapsed() < Duration::from_millis(300)) {
+        return;
+    }
+    // Show it off-screen first so it has its real size, then put it by the tray.
+    fly.window().set_position(slint::PhysicalPosition::new(-32000, -32000));
+    let _ = fly.show();
+    let size = fly.window().size();
+    let (w, h) = if size.width > 0 { (size.width as i32, size.height as i32) } else { (340, 240) };
+    let (x, y) = flyout_position(anchor, w, h);
+    fly.window().set_position(slint::PhysicalPosition::new(x, y));
+    bring_to_front(fly.window());
+}
+
+fn hide_flyout() {
+    if let Some(fly) = with_app(|app| app.flyout.clone_strong()) {
+        let _ = fly.hide();
     }
 }
 
@@ -502,55 +533,113 @@ fn open_menu(hwnd: HWND) {
     }
 }
 
-/// Paint a premultiplied pixmap into a layered window.
-unsafe fn present_layered(hwnd: HWND, pm: &tiny_skia::Pixmap, x: i32, y: i32) {
-    let (w, h) = (pm.width() as i32, pm.height() as i32);
-    let screen = GetDC(HWND::default());
-    let mem = CreateCompatibleDC(screen);
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
+// ---------------------------------------------------------------- app window
+
+/// Bring the app window up (restored, in front). Runs with the state released:
+/// showing and activating a window makes Windows call back into window procedures.
+fn show_app_window() {
+    hide_flyout();
+    let Some((ui, first)) = with_app(|app| (app.ui.clone_strong(), !app.ui.window().is_visible())) else {
+        return;
     };
-    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-    if let Ok(dib) = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) {
-        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-        for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
-            d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
-        }
-        let old = SelectObject(mem, dib);
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        let pos = POINT { x, y };
-        let size = SIZE { cx: w, cy: h };
-        let src = POINT::default();
-        let _ = UpdateLayeredWindow(
-            hwnd,
-            screen,
-            Some(&pos),
-            Some(&size),
-            mem,
-            Some(&src),
-            COLORREF(0),
-            Some(&blend),
-            ULW_ALPHA,
-        );
-        SelectObject(mem, old);
-        let _ = DeleteObject(dib);
+    let _ = ui.show();
+    ui.window().set_minimized(false);
+    bring_to_front(ui.window());
+    if first {
+        with_app(|app| app.refresh_now());
     }
-    let _ = DeleteDC(mem);
-    ReleaseDC(HWND::default(), screen);
+}
+
+fn bring_to_front(window: &slint::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = window.window_handle();
+    if let Ok(h) = handle.window_handle() {
+        if let RawWindowHandle::Win32(w) = h.as_raw() {
+            unsafe {
+                let _ = SetForegroundWindow(HWND(w.hwnd.get() as *mut _));
+            }
+        }
+    }
+}
+
+fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    const CF_UNICODETEXT: u32 = 13;
+    let data: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2) else { return false };
+        let ptr = GlobalLock(mem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(mem);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+        let _ = GlobalUnlock(mem);
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(hwnd).is_ok() {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        if !opened {
+            let _ = GlobalFree(mem);
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = SetClipboardData(CF_UNICODETEXT, HANDLE(mem.0)).is_ok();
+        if !ok {
+            let _ = GlobalFree(mem);
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+fn wire_flyout(fly: &ui::Flyout) {
+    use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+    fly.on_open_app(show_app_window);
+    fly.on_dismiss(hide_flyout);
+    // Close when it loses focus, like the system flyouts.
+    fly.window().on_winit_window_event(|_, event| {
+        if let winit::event::WindowEvent::Focused(false) = event {
+            FLYOUT_HIDDEN_AT.set(Some(Instant::now()));
+            slint::Timer::single_shot(Duration::ZERO, hide_flyout);
+        }
+        EventResult::Propagate
+    });
+}
+
+/// Connect the window's buttons and switches to the app state.
+fn wire_ui(ui: &ui::AppWindow) {
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.on_refresh(|| {
+        with_app(|app| app.refresh_now());
+    });
+    ui.on_autostart_toggled(|on| {
+        with_app(|app| app.set_autostart(on));
+    });
+    ui.on_per_device_toggled(|on| {
+        with_app(|app| app.set_per_device(on));
+    });
+    ui.on_check_update(|| {
+        with_app(|app| app.check_update());
+    });
+    ui.on_install_update(|| {
+        with_app(|app| app.install_update());
+    });
+    ui.on_copy_report(|| {
+        with_app(|app| app.copy_report());
+    });
+    ui.on_quit(|| {
+        if let Some(main) = with_app(|app| app.hwnd) {
+            unsafe {
+                let _ = DestroyWindow(main);
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------- window procs
@@ -565,25 +654,29 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_POLL_DONE => {
                 let result = Box::from_raw(lparam.0 as *mut PollResult);
+                let PollResult { devices, unread } = *result;
                 with_app(|app| {
-                    app.merge(result.devices);
+                    app.merge(devices);
+                    app.unread = unread;
+                    app.refreshing = false;
                     app.refresh_icons(false);
+                    app.redraw();
                 });
                 LRESULT(0)
             }
+            WM_SCAN_DONE if app_busy() => {
+                let _ = PostMessageW(hwnd, msg, wparam, lparam);
+                LRESULT(0)
+            }
             WM_SCAN_DONE => {
-                let path = Box::from_raw(lparam.0 as *mut Option<PathBuf>);
-                if let Some(p) = *path {
-                    let file = wide(&p.display().to_string());
-                    ShellExecuteW(
-                        hwnd,
-                        w!("open"),
-                        w!("notepad.exe"),
-                        PCWSTR(file.as_ptr()),
-                        PCWSTR::null(),
-                        SW_SHOWNORMAL,
-                    );
-                }
+                let report = *Box::from_raw(lparam.0 as *mut String);
+                // A copy on disk as well, in case the clipboard gets overwritten.
+                let _ = std::fs::write(std::env::temp_dir().join("HaloLite-report.txt"), &report);
+                let ok = copy_to_clipboard(hwnd, &report);
+                with_app(|app| {
+                    app.report = if ok { ui::ReportState::Copied } else { ui::ReportState::Failed };
+                    app.redraw();
+                });
                 LRESULT(0)
             }
             WM_UPDATE_FOUND if app_busy() => {
@@ -594,11 +687,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_UPDATE_FOUND => {
                 let release = *Box::from_raw(lparam.0 as *mut update::Release);
                 with_app(|app| {
+                    if matches!(app.upd, ui::UpdState::Downloading(_)) {
+                        return;
+                    }
+                    app.upd = ui::UpdState::Available(release.version.clone());
+                    app.redraw();
                     let first = !app.update_balloon_shown || app.pending_update.as_ref().map(|r| &r.version) != Some(&release.version);
-                    if first {
+                    if first && !app.window_visible() {
                         app.balloon(
                             &format!("HaloLite {} is available", release.version),
-                            "Click here, or right-click the icon > Install update.",
+                            "Click here to install it.",
                         );
                         app.update_balloon_shown = true;
                     }
@@ -607,7 +705,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_UPDATE_NONE => {
-                with_app(|app| app.balloon("HaloLite", &format!("You have the latest version ({}).", env!("CARGO_PKG_VERSION"))));
+                with_app(|app| {
+                    if !matches!(app.upd, ui::UpdState::Downloading(_) | ui::UpdState::Available(_)) {
+                        app.upd = ui::UpdState::UpToDate;
+                        app.redraw();
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_UPDATE_FAILED => {
+                let err = *Box::from_raw(lparam.0 as *mut String);
+                with_app(|app| {
+                    app.upd = ui::UpdState::Failed(err);
+                    app.redraw();
+                });
+                LRESULT(0)
+            }
+            WM_SHOW_APP => {
+                show_app_window();
                 LRESULT(0)
             }
             WM_UPDATE_DONE if app_busy() => {
@@ -619,13 +734,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let result = *Box::from_raw(lparam.0 as *mut Result<PathBuf, String>);
                 match result {
                     Ok(exe) => {
-                        if std::process::Command::new(&exe).arg("--updated").spawn().is_ok() {
+                        let visible = with_app(|app| app.window_visible()).unwrap_or(false);
+                        let mut cmd = std::process::Command::new(&exe);
+                        cmd.arg("--updated");
+                        if !visible {
+                            cmd.arg("--background");
+                        }
+                        if cmd.spawn().is_ok() {
                             let _ = DestroyWindow(hwnd);
                         }
                     }
                     Err(e) => {
-                        let text = wide(&format!("The update could not be installed:\n{e}"));
-                        MessageBoxW(hwnd, PCWSTR(text.as_ptr()), w!("HaloLite"), MB_ICONWARNING);
+                        with_app(|app| {
+                            app.upd = ui::UpdState::Failed(e);
+                            app.redraw();
+                        });
+                        show_app_window();
                     }
                 }
                 LRESULT(0)
@@ -643,7 +767,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     NIN_SELECT_CODE | NIN_KEYSELECT_CODE => {
                         toggle_flyout(anchor);
                     }
+                    WM_LBUTTONDBLCLK => {
+                        show_app_window();
+                    }
                     NIN_BALLOONUSERCLICK_CODE => {
+                        show_app_window();
                         with_app(|app| app.install_update());
                     }
                     _ => {}
@@ -653,35 +781,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_COMMAND => {
                 let id = wparam.0 & 0xffff;
                 match id {
-                    ID_SHOW => {
-                        let mut pt = POINT::default();
-                        let _ = GetCursorPos(&mut pt);
-                        toggle_flyout(pt);
-                    }
+                    ID_SHOW => show_app_window(),
                     ID_REFRESH => {
-                        with_app(|app| {
-                            let _ = app.tx.send(Req::Poll);
-                        });
-                    }
-                    ID_PER_DEVICE | ID_SINGLE => {
-                        with_app(|app| {
-                            app.settings.per_device = id == ID_PER_DEVICE;
-                            app.settings.save();
-                            app.refresh_icons(false);
-                        });
-                    }
-                    ID_AUTOSTART => settings::set_autostart(!settings::autostart_enabled()),
-                    ID_SCAN => {
-                        with_app(|app| {
-                            let _ = app.tx.send(Req::Scan);
-                        });
-                    }
-                    ID_CHECK_UPDATE => {
-                        with_app(|app| {
-                            let _ = app.updates.send(UpdateReq::Check { manual: true });
-                        });
+                        with_app(|app| app.refresh_now());
                     }
                     ID_INSTALL_UPDATE => {
+                        show_app_window();
                         with_app(|app| app.install_update());
                     }
                     ID_EXIT => {
@@ -702,7 +807,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         let _ = DestroyIcon(icon);
                     }
                 });
-                PostQuitMessage(0);
+                let _ = slint::quit_event_loop();
                 LRESULT(0)
             }
             _ => {
@@ -718,23 +823,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     }
 }
 
-extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe {
-        match msg {
-            WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                FLYOUT_HIDDEN_AT.set(Some(Instant::now()));
-                LRESULT(0)
-            }
-            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE_CODE => {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                LRESULT(0)
-            }
-            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-        }
-    }
-}
-const VK_ESCAPE_CODE: u16 = 0x1B;
 const NIN_SELECT_CODE: u32 = WM_USER;
 const NIN_KEYSELECT_CODE: u32 = WM_USER + 1;
 
@@ -765,12 +853,12 @@ fn spawn_worker(hwnd: HWND) -> Sender<Req> {
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             };
-            let (devices, log) = providers::poll_all();
+            let (devices, unread, log) = providers::poll_all();
             if let Req::Scan = req {
-                let path = scan::report(&devices, &log);
-                post(WM_SCAN_DONE, Box::into_raw(Box::new(path)) as isize);
+                let text = scan::text(&devices, &unread, &log);
+                post(WM_SCAN_DONE, Box::into_raw(Box::new(text)) as isize);
             }
-            post(WM_POLL_DONE, Box::into_raw(Box::new(PollResult { devices })) as isize);
+            post(WM_POLL_DONE, Box::into_raw(Box::new(PollResult { devices, unread })) as isize);
             wait = POLL_EVERY;
         }
     });
@@ -795,9 +883,10 @@ fn spawn_updater(hwnd: HWND) -> Sender<UpdateReq> {
             match req {
                 UpdateReq::Check { manual } => {
                     match update::check() {
-                        Some(r) => post(WM_UPDATE_FOUND, Box::into_raw(Box::new(r)) as isize),
-                        None if manual => post(WM_UPDATE_NONE, 0),
-                        None => {}
+                        Ok(Some(r)) => post(WM_UPDATE_FOUND, Box::into_raw(Box::new(r)) as isize),
+                        Ok(None) => post(WM_UPDATE_NONE, 0),
+                        Err(e) if manual => post(WM_UPDATE_FAILED, Box::into_raw(Box::new(e)) as isize),
+                        Err(_) => {}
                     }
                     wait = UPDATE_EVERY;
                 }
@@ -839,6 +928,7 @@ fn main() {
     unsafe {
         // After an update the previous instance may still be closing: wait for it.
         let updated = std::env::args().any(|a| a == "--updated");
+        let background = std::env::args().any(|a| a == "--background");
         let mut tries = if updated { 40 } else { 1 };
         let _mutex = loop {
             match CreateMutexW(None, true, w!("Local\\HaloLite.SingleInstance")) {
@@ -850,6 +940,14 @@ fn main() {
             }
             tries -= 1;
             if tries == 0 {
+                // Already running: a launch from the Start menu opens the running app's window.
+                if !background {
+                    let running = FindWindowW(w!("HaloLiteMain"), PCWSTR::null()).unwrap_or_default();
+                    if !running.is_invalid() {
+                        let _ = AllowSetForegroundWindow(ASFW_ANY);
+                        let _ = PostMessageW(running, WM_SHOW_APP, WPARAM(0), LPARAM(0));
+                    }
+                }
                 return;
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -859,6 +957,22 @@ fn main() {
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
+        // The flyout is a tool window: no taskbar button, rounded corners, a shadow.
+        let _ = slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .with_winit_window_attributes_hook(|attrs| {
+                use slint::winit_030::winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+                if attrs.title == "HaloLite flyout" {
+                    attrs
+                        .with_skip_taskbar(true)
+                        .with_corner_preference(CornerPreference::Round)
+                        .with_undecorated_shadow(true)
+                } else {
+                    attrs
+                }
+            })
+            .select();
+
         let Some(fonts) = Fonts::load() else {
             MessageBoxW(HWND::default(), w!("Could not load Windows fonts."), w!("HaloLite"), MB_ICONERROR);
             return;
@@ -866,21 +980,12 @@ fn main() {
 
         let instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
         let main_class = w!("HaloLiteMain");
-        let flyout_class = w!("HaloLiteFlyout");
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
             lpszClassName: main_class,
             ..Default::default()
         });
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(flyout_proc),
-            hInstance: instance,
-            lpszClassName: flyout_class,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            ..Default::default()
-        });
-
         let Ok(hwnd) = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             main_class,
@@ -897,22 +1002,29 @@ fn main() {
         ) else {
             return;
         };
-        let Ok(flyout) = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            flyout_class,
-            w!("HaloLite"),
-            WS_POPUP,
-            0,
-            0,
-            10,
-            10,
-            HWND::default(),
-            HMENU::default(),
-            instance,
-            None,
-        ) else {
-            return;
+        let flyout = match ui::Flyout::new() {
+            Ok(f) => f,
+            Err(e) => {
+                let text = wide(&format!("Could not create the HaloLite flyout:\n{e}"));
+                MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("HaloLite"), MB_ICONERROR);
+                return;
+            }
         };
+        wire_flyout(&flyout);
+        let window = match ui::AppWindow::new() {
+            Ok(w) => w,
+            Err(e) => {
+                let text = wide(&format!("Could not open the HaloLite window:\n{e}"));
+                MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("HaloLite"), MB_ICONERROR);
+                return;
+            }
+        };
+        wire_ui(&window);
+
+        // Older versions wrote the autostart entry without --background.
+        if settings::autostart_enabled() {
+            settings::set_autostart(true);
+        }
 
         let tx = spawn_worker(hwnd);
         let app = App {
@@ -928,14 +1040,24 @@ fn main() {
             updates: spawn_updater(hwnd),
             pending_update: None,
             update_balloon_shown: false,
+            ui: window.clone_strong(),
+            unread: Vec::new(),
+            upd: ui::UpdState::Idle,
+            report: ui::ReportState::Idle,
+            refreshing: true,
+            autostart: settings::autostart_enabled(),
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
-        with_app(|app| app.refresh_icons(true));
-
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        with_app(|app| {
+            app.refresh_icons(true);
+            app.redraw();
+        });
+        if !background {
+            let _ = window.show();
+            bring_to_front(window.window());
         }
+
+        // Slint's event loop also dispatches the messages of the tray and flyout windows.
+        let _ = slint::run_event_loop_until_quit();
     }
 }

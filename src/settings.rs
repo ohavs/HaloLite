@@ -54,7 +54,7 @@ pub fn set_autostart(on: bool) {
         }
         if on {
             if let Ok(exe) = std::env::current_exe() {
-                let value = wide(&format!("\"{}\"", exe.display()));
+                let value = wide(&format!("\"{}\" --background", exe.display()));
                 let bytes = std::slice::from_raw_parts(value.as_ptr() as *const u8, value.len() * 2);
                 let _ = RegSetValueExW(key, NAME, 0, REG_SZ, Some(bytes));
             }

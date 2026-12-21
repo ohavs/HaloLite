@@ -1,16 +1,19 @@
 # HaloLite
 
-A lightweight Windows tray app (Rust, ~1 MB, no installer) that shows the battery of your
-wireless devices: dongle mice and keyboards (branded or not), controllers, Bluetooth
-headphones and your phone.
+A lightweight Windows app (Rust) that shows the battery of your wireless devices: dongle
+mice and keyboards (branded or not), controllers, Bluetooth headphones and your phone.
 
+- **App window:** opens from the Start menu. It lists every device and its level, the input
+  devices that were found but didn't report a battery, settings (Start with Windows, tray
+  icon mode) and updates. Closing it keeps HaloLite running in the tray. The UI uses
+  [Slint](https://slint.dev) with its Windows 11 *fluent* style and [Lucide](https://lucide.dev) icons.
 - **Tray:** one icon per device (a thin ring and the percentage), or a single summary icon.
-  Hover for a tooltip, left-click for a flyout listing every device.
+  Hover for a tooltip, click for a flyout, double-click to open the window.
 - **Colours:** green while charging, amber at 30% or less, red at 20% or less. A device that
   stopped answering (an asleep mouse) keeps its last value, greyed, for 10 minutes.
-- **Right-click menu:** icon mode, Start with Windows, Refresh, Scan report, check for updates, Exit.
-- **Updates:** the app checks GitHub Releases once a day (and on demand) and installs a new
-  version itself, after verifying its SHA-256.
+- **Right-click menu:** Open HaloLite, Refresh now, Install update (when there is one), Exit.
+- **Updates:** the app checks GitHub Releases once a day (and from the window's *Check for
+  updates*) and installs a new version itself, after verifying its SHA-256.
 
 ## Download
 
@@ -47,9 +50,11 @@ Every request is a read-only query taken from a documented or open-source protoc
 sources are named at the top of each file in `src/providers/`. Replies are validated
 (checksums, command echo), so a device from another family can't produce a false reading.
 
-**If a device doesn't show up:** right-click, then *Scan report*. It lists every HID
-collection with its VID:PID, usage and report lengths, plus what each reader tried.
-That's enough to add a new device. Some cheap receivers don't pass the battery level
+**If a device doesn't show up:** open the window. Devices found without a battery level are
+listed under *Found without a battery level*; *Copy diagnostic report* puts a report on the
+clipboard (also saved to `%TEMP%\HaloLite-report.txt`). It lists every HID collection with its
+VID:PID, usage and report lengths, what each reader tried, and the feature reports those
+devices answer to. That's enough to add a new device. Some cheap receivers don't pass the battery level
 to the PC at all; no software can read those.
 
 ## Build
@@ -63,7 +68,9 @@ cargo build --release --target x86_64-pc-windows-gnu
 ```
 
 Protocol tests run on any OS: `cargo test --example protocol_tests`.
-Design preview (PNG): `cargo run --example preview` (set `WINDIR` to a folder containing `Fonts/`).
+Design previews (PNG): `cargo run --example window_preview` for the window and flyout,
+`cargo run --example preview` for the tray icons (set `WINDIR` to a folder containing `Fonts/`).
 
 Protocol knowledge comes from [HaloBattery](https://github.com/HeyOkay/HaloBattery)
-(GPL-3.0), so this project is GPL-3.0-only as well.
+(GPL-3.0), so this project is GPL-3.0-only as well. Slint is used under its GPL-3.0 option;
+Lucide icons are ISC-licensed (`ui/icons/LICENSE-lucide.txt`).

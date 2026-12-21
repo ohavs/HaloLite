@@ -55,7 +55,7 @@ Name: "{autodesktop}\HaloLite"; Filename: "{app}\HaloLite.exe"; Tasks: desktopic
 
 [Registry]
 ; Same value the app's own "Start with Windows" menu item uses.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "HaloLite"; ValueData: """{app}\HaloLite.exe"""; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "HaloLite"; ValueData: """{app}\HaloLite.exe"" --background"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\HaloLite.exe"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent

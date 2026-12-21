@@ -42,23 +42,6 @@ fn main() {
             }
             strip.save_png(format!("preview-tray-{tag}-{size}.png")).unwrap();
         }
-        let mut rows: Vec<render::FlyoutRow> = devices.iter().map(|d| render::FlyoutRow { device: d, asleep: false }).collect();
-        rows[1].asleep = true;
-        let fly = render::flyout(2.0, &rows, &Theme::new(light), &fonts);
-        let mut canvas = tiny_skia::Pixmap::new(fly.width() + 80, fly.height() + 80).unwrap();
-        canvas.fill(if light {
-            tiny_skia::Color::from_rgba8(0xc8, 0xd3, 0xe0, 255)
-        } else {
-            tiny_skia::Color::from_rgba8(0x20, 0x2a, 0x38, 255)
-        });
-        canvas.draw_pixmap(
-            40,
-            40,
-            fly.as_ref(),
-            &tiny_skia::PixmapPaint::default(),
-            tiny_skia::Transform::identity(),
-            None,
-        );
-        canvas.save_png(format!("preview-flyout-{tag}.png")).unwrap();
+
     }
 }

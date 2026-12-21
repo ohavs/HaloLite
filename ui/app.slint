@@ -1,0 +1,639 @@
+// HaloLite app window: Windows 11 "fluent" widgets from Slint's std-widgets,
+// Lucide icons (ISC, see icons/LICENSE-lucide.txt), laid out like the Settings app.
+
+import { Button, Switch, ScrollView, Palette, Spinner } from "std-widgets.slint";
+export { Palette }
+
+export struct DeviceItem {
+    name: string,
+    status: string,
+    // 0 mouse, 1 keyboard, 2 controller, 3 headset, 4 phone, 5 other
+    kind: int,
+    // 0..100, or -1 when the device reports no level
+    level: int,
+    level-text: string,
+    charging: bool,
+    asleep: bool,
+}
+
+export struct UnreadItem {
+    name: string,
+    id: string,
+    kind: int,
+}
+
+global Look {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> page: dark ? #202020 : #f3f3f3;
+    out property <color> card: dark ? #2b2b2b : #fbfbfb;
+    out property <color> card-hover: dark ? #323232 : #f6f6f6;
+    out property <color> stroke: dark ? #1d1d1d : #e5e5e5;
+    out property <color> text: dark ? #ffffff : #1b1b1b;
+    out property <color> sub: dark ? #c5c5c5 : #5d5d5d;
+    out property <color> faint: dark ? #8a8a8a : #8f8f8f;
+    out property <color> track: dark ? #ffffff1f : #0000001a;
+    out property <color> tile: dark ? #ffffff12 : #0000000a;
+    out property <color> green: dark ? #6ccb5f : #0f7b0f;
+    out property <color> amber: dark ? #fce100 : #9d5d00;
+    out property <color> red: dark ? #ff99a4 : #c42b1c;
+    out property <color> accent: Palette.accent-background;
+}
+
+component Icon inherits Image {
+    in property <int> kind: -1;
+    in property <color> tint: Look.text;
+    width: 20px;
+    height: 20px;
+    colorize: tint;
+    source: kind == 0 ? @image-url("icons/mouse.svg")
+        : kind == 1 ? @image-url("icons/keyboard.svg")
+        : kind == 2 ? @image-url("icons/gamepad-2.svg")
+        : kind == 3 ? @image-url("icons/headphones.svg")
+        : kind == 4 ? @image-url("icons/smartphone.svg")
+        : @image-url("icons/battery-medium.svg");
+}
+
+component Card inherits Rectangle {
+    background: Look.card;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Look.stroke;
+}
+
+component SectionTitle inherits VerticalLayout {
+    in property <string> text;
+    padding-top: 18px;
+    padding-bottom: 2px;
+    Text {
+        text: root.text;
+        font-size: 14px;
+        font-weight: 600;
+        color: Look.text;
+    }
+}
+
+component Tile inherits Rectangle {
+    in property <int> kind;
+    in property <bool> dim;
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    background: Look.tile;
+    Icon {
+        kind: root.kind;
+        opacity: root.dim ? 0.5 : 1;
+    }
+}
+
+component LevelBar inherits Rectangle {
+    in property <int> level;
+    in property <color> tone;
+    width: 104px;
+    height: 6px;
+    border-radius: 3px;
+    background: Look.track;
+    Rectangle {
+        x: 0;
+        width: max(parent.height, parent.width * clamp(root.level, 0, 100) / 100);
+        height: parent.height;
+        border-radius: parent.border-radius;
+        background: root.tone;
+        visible: root.level > 0;
+        animate width { duration: 400ms; easing: ease-out; }
+    }
+}
+
+component DeviceCard inherits Card {
+    in property <DeviceItem> device;
+    property <color> tone: device.charging ? Look.green
+        : device.level >= 0 && device.level <= 20 ? Look.red
+        : device.level >= 0 && device.level <= 30 ? Look.amber
+        : Look.text;
+    height: 72px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 20px;
+        spacing: 14px;
+        alignment: stretch;
+        Tile {
+            kind: device.kind;
+            dim: device.asleep;
+            y: (parent.height - self.height) / 2;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: device.name;
+                font-size: 14px;
+                color: Look.text;
+                opacity: device.asleep ? 0.6 : 1;
+                overflow: elide;
+            }
+            Text {
+                text: device.status;
+                font-size: 12px;
+                color: device.charging && !device.asleep ? Look.green : Look.sub;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            HorizontalLayout {
+                alignment: end;
+                spacing: 4px;
+                Image {
+                    source: @image-url("icons/zap.svg");
+                    colorize: Look.green;
+                    width: 16px;
+                    height: 16px;
+                    y: (parent.height - self.height) / 2;
+                    visible: device.charging;
+                }
+                Text {
+                    text: device.level-text;
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: root.tone;
+                    opacity: device.asleep ? 0.55 : 1;
+                    horizontal-alignment: right;
+                }
+            }
+            LevelBar {
+                level: device.level;
+                tone: root.tone;
+                opacity: device.asleep ? 0.45 : 1;
+            }
+        }
+    }
+}
+
+component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> checked;
+    callback toggled(bool);
+    height: 64px;
+    touch := TouchArea {
+        clicked => { sw.checked = !sw.checked; root.toggled(sw.checked); }
+    }
+    background: touch.has-hover ? Look.card-hover : transparent;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.title; font-size: 14px; color: Look.text; overflow: elide; }
+            Text { text: root.description; font-size: 12px; color: Look.sub; overflow: elide; }
+        }
+        sw := Switch {
+            checked: root.checked;
+            toggled => { root.toggled(self.checked); }
+        }
+    }
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: Look.stroke;
+}
+
+export component AppWindow inherits Window {
+    title: "HaloLite";
+    icon: @image-url("halolite.png");
+    preferred-width: 480px;
+    preferred-height: 760px;
+    min-width: 380px;
+    min-height: 420px;
+    background: Look.page;
+    default-font-size: 14px;
+
+    in property <[DeviceItem]> devices;
+    in property <[UnreadItem]> unread;
+    in property <bool> refreshing;
+    in property <bool> autostart;
+    in property <bool> per-device;
+    in property <string> version;
+    // 0 idle, 1 checking, 2 up to date, 3 available, 4 downloading, 5 failed
+    in property <int> update-state;
+    in property <string> update-version;
+    in property <string> update-error;
+    // 0 idle, 1 collecting, 2 copied, 3 failed
+    in property <int> report-state;
+
+    callback refresh();
+    callback autostart-toggled(bool);
+    callback per-device-toggled(bool);
+    callback check-update();
+    callback install-update();
+    callback copy-report();
+    callback quit();
+
+    sv := ScrollView {
+        content-width: self.visible-width;
+        content-height: page.preferred-height;
+        page := VerticalLayout {
+            width: sv.visible-width;
+            padding: 24px;
+            padding-top: 20px;
+            spacing: 8px;
+
+            // ---- header
+            HorizontalLayout {
+                spacing: 14px;
+                Image {
+                    source: @image-url("halolite.png");
+                    width: 44px;
+                    height: 44px;
+                    y: (parent.height - self.height) / 2;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: "HaloLite"; font-size: 24px; font-weight: 600; color: Look.text; }
+                    Text { text: "Battery levels of your wireless devices"; font-size: 12px; color: Look.sub; overflow: elide; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Spinner {
+                            indeterminate: true;
+                            visible: root.refreshing;
+                            width: root.refreshing ? 20px : 0px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Button {
+                            text: "Refresh";
+                            icon: @image-url("icons/refresh-cw.svg");
+                            colorize-icon: true;
+                            enabled: !root.refreshing;
+                            clicked => { root.refresh(); }
+                        }
+                    }
+                }
+            }
+
+            // ---- devices
+            SectionTitle { text: "Devices"; }
+            if root.devices.length == 0: Card {
+                height: 72px;
+                Text {
+                    x: 16px;
+                    text: root.refreshing ? "Looking for devices…" : "No device has reported a battery level yet.";
+                    color: Look.sub;
+                    font-size: 13px;
+                }
+            }
+            for d in root.devices: DeviceCard { device: d; }
+
+            // ---- input devices that did not report a level
+            if root.unread.length > 0: VerticalLayout {
+                spacing: 8px;
+                SectionTitle { text: "Found without a battery level"; }
+                Card {
+                    VerticalLayout {
+                        for u[i] in root.unread: VerticalLayout {
+                            if i > 0: Divider { }
+                            HorizontalLayout {
+                                height: 52px;
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 14px;
+                                Icon {
+                                    kind: u.kind;
+                                    tint: Look.sub;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                Text {
+                                    text: u.name;
+                                    color: Look.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: u.id;
+                                    font-size: 12px;
+                                    color: Look.faint;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Divider { }
+                        HorizontalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+                            Image {
+                                source: @image-url("icons/info.svg");
+                                colorize: Look.accent;
+                                width: 18px;
+                                height: 18px;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                wrap: word-wrap;
+                                font-size: 12px;
+                                color: Look.sub;
+                                text: "These devices are connected but did not share a battery level in any protocol HaloLite knows (wired devices show up here too). Send the diagnostic report so your model can be supported.";
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-bottom: 16px;
+                            spacing: 12px;
+                            Text {
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                font-size: 12px;
+                                overflow: elide;
+                                color: root.report-state == 3 ? Look.red : Look.green;
+                                text: root.report-state == 2 ? "Copied. Paste it to the developer."
+                                    : root.report-state == 3 ? "Could not copy the report." : "";
+                            }
+                            Button {
+                                text: root.report-state == 1 ? "Collecting…" : "Copy diagnostic report";
+                                icon: @image-url("icons/clipboard-copy.svg");
+                                colorize-icon: true;
+                                primary: true;
+                                enabled: root.report-state != 1;
+                                clicked => { root.copy-report(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- settings
+            SectionTitle { text: "Settings"; }
+            Card {
+                clip: true;
+                VerticalLayout {
+                    SettingRow {
+                        title: "Start with Windows";
+                        description: "Runs quietly in the tray after you sign in";
+                        checked: root.autostart;
+                        toggled(on) => { root.autostart-toggled(on); }
+                    }
+                    Divider { }
+                    SettingRow {
+                        title: "Tray icon for each device";
+                        description: root.per-device ? "A battery ring per device in the taskbar" : "One icon, for the device lowest on battery";
+                        checked: root.per-device;
+                        toggled(on) => { root.per-device-toggled(on); }
+                    }
+                    if root.unread.length == 0: Divider { }
+                    if root.unread.length == 0: HorizontalLayout {
+                        height: 64px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            Text { text: "Device missing?"; color: Look.text; }
+                            Text {
+                                font-size: 12px;
+                                overflow: elide;
+                                color: root.report-state == 2 ? Look.green : root.report-state == 3 ? Look.red : Look.sub;
+                                text: root.report-state == 2 ? "Copied. Paste it to the developer."
+                                    : root.report-state == 3 ? "Could not copy the report."
+                                    : "Send a diagnostic report to get it supported";
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: root.report-state == 1 ? "Collecting…" : "Copy report";
+                                icon: @image-url("icons/clipboard-copy.svg");
+                                colorize-icon: true;
+                                enabled: root.report-state != 1;
+                                clicked => { root.copy-report(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- updates
+            SectionTitle { text: "Updates"; }
+            Card {
+                height: 72px;
+                HorizontalLayout {
+                    height: 72px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 14px;
+                    Image {
+                        source: root.update-state == 2 ? @image-url("icons/circle-check-big.svg")
+                            : root.update-state == 5 ? @image-url("icons/triangle-alert.svg")
+                            : @image-url("icons/download.svg");
+                        colorize: root.update-state == 2 ? Look.green : root.update-state == 5 ? Look.red
+                            : root.update-state == 3 ? Look.accent : Look.text;
+                        width: 20px;
+                        height: 20px;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text { text: "HaloLite " + root.version; color: Look.text; }
+                        Text {
+                            font-size: 12px;
+                            overflow: elide;
+                            color: root.update-state == 5 ? Look.red : root.update-state == 3 ? Look.accent : Look.sub;
+                            text: root.update-state == 1 ? "Checking for updates…"
+                                : root.update-state == 2 ? "You have the latest version"
+                                : root.update-state == 3 ? "Version " + root.update-version + " is available"
+                                : root.update-state == 4 ? "Downloading " + root.update-version + "… HaloLite restarts by itself"
+                                : root.update-state == 5 ? "Update failed: " + root.update-error
+                                : "Checked automatically once a day";
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        Spinner {
+                            indeterminate: true;
+                            visible: root.update-state == 1 || root.update-state == 4;
+                            width: self.visible ? 20px : 0px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: root.update-state == 3 ? "Install " + root.update-version
+                                    : root.update-state == 4 ? "Installing…" : "Check for updates";
+                                primary: root.update-state == 3 || root.update-state == 4;
+                                enabled: root.update-state != 1 && root.update-state != 4;
+                                clicked => {
+                                    if root.update-state == 3 { root.install-update(); } else { root.check-update(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- footer
+            HorizontalLayout {
+                padding-top: 14px;
+                spacing: 12px;
+                Text {
+                    text: "Closing this window keeps HaloLite running in the tray.";
+                    font-size: 12px;
+                    color: Look.faint;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    text: "Quit";
+                    icon: @image-url("icons/power.svg");
+                    colorize-icon: true;
+                    clicked => { root.quit(); }
+                }
+            }
+        }
+    }
+}
+
+component FlyoutRow inherits Rectangle {
+    in property <DeviceItem> device;
+    property <color> tone: device.charging ? Look.green
+        : device.level >= 0 && device.level <= 20 ? Look.red
+        : device.level >= 0 && device.level <= 30 ? Look.amber
+        : Look.text;
+    height: 56px;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 16px;
+        spacing: 12px;
+        Icon {
+            kind: device.kind;
+            opacity: device.asleep ? 0.5 : 1;
+            y: (parent.height - self.height) / 2;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            Text {
+                text: device.name;
+                font-size: 13px;
+                color: Look.text;
+                opacity: device.asleep ? 0.6 : 1;
+                overflow: elide;
+            }
+            if device.charging || device.asleep: Text {
+                text: device.asleep ? "Asleep" : "Charging";
+                font-size: 11px;
+                color: device.asleep ? Look.sub : Look.green;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 5px;
+            HorizontalLayout {
+                alignment: end;
+                spacing: 3px;
+                Image {
+                    source: @image-url("icons/zap.svg");
+                    colorize: Look.green;
+                    width: 14px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2;
+                    visible: device.charging;
+                }
+                Text {
+                    text: device.level-text;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: root.tone;
+                    opacity: device.asleep ? 0.55 : 1;
+                }
+            }
+            LevelBar {
+                width: 64px;
+                height: 4px;
+                border-radius: 2px;
+                level: device.level;
+                tone: root.tone;
+                opacity: device.asleep ? 0.45 : 1;
+            }
+        }
+    }
+}
+
+/// The card that opens from the tray icon.
+export component Flyout inherits Window {
+    title: "HaloLite flyout";
+    no-frame: true;
+    always-on-top: true;
+    background: Look.page;
+    width: 340px;
+    height: body.preferred-height;
+
+    in property <[DeviceItem]> devices;
+    in property <bool> refreshing;
+    callback open-app();
+    callback dismiss();
+
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    body := VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            padding-left: 4px;
+            spacing: 8px;
+            Text {
+                text: "Battery";
+                font-size: 15px;
+                font-weight: 600;
+                color: Look.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: "Open HaloLite";
+                clicked => { root.open-app(); }
+            }
+        }
+        Card {
+            clip: true;
+            VerticalLayout {
+                padding-left: root.devices.length == 0 ? 14px : 0px;
+                if root.devices.length == 0: Text {
+                    height: 56px;
+                    vertical-alignment: center;
+                    font-size: 13px;
+                    color: Look.sub;
+                    text: root.refreshing ? "Looking for devices…" : "No wireless devices found";
+                }
+                for d[i] in root.devices: VerticalLayout {
+                    if i > 0: Divider { }
+                    FlyoutRow { device: d; }
+                }
+            }
+        }
+    }
+}

@@ -90,3 +90,14 @@ pub fn friendly_name(product: &str, kind: Kind) -> String {
         p.to_string()
     }
 }
+
+/// An input device (mouse, keyboard, controller) that no reader got a battery level from.
+/// Wired devices land here too: they have no battery to report.
+#[derive(Clone, Debug)]
+pub struct Unread {
+    pub name: String,
+    pub kind: Kind,
+    pub vid: u16,
+    pub pid: u16,
+    pub bluetooth: bool,
+}

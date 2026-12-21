@@ -15,7 +15,9 @@ pub mod yichip;
 use std::collections::HashSet;
 
 use crate::hid::{self, HidInfo};
-use crate::model::Device;
+pub use crate::model::Unread;
+use crate::model::{Device, Kind};
+
 
 pub struct Ctx {
     pub hid: Vec<HidInfo>,
@@ -30,7 +32,7 @@ impl Ctx {
 
 /// Run every reader once. Vendor readers go first; the standard-HID fallback
 /// skips any (vid, pid) a vendor reader already reported.
-pub fn poll_all() -> (Vec<Device>, Vec<String>) {
+pub fn poll_all() -> (Vec<Device>, Vec<Unread>, Vec<String>) {
     let mut ctx = Ctx {
         hid: hid::enumerate(),
         log: Vec::new(),
@@ -68,7 +70,57 @@ pub fn poll_all() -> (Vec<Device>, Vec<String>) {
             Err(_) => ctx.note(format!("[{name}] reader crashed; skipped")),
         }
     }
-    (out, ctx.log)
+    let unread = unread(&ctx.hid, &owned, &out);
+    (out, unread, ctx.log)
+}
+
+/// Input devices (one entry per VID:PID) that no reader claimed or named.
+fn unread(hid: &[HidInfo], owned: &HashSet<(u16, u16)>, read: &[Device]) -> Vec<Unread> {
+    let mut list: Vec<Unread> = Vec::new();
+    for info in hid {
+        // Only real USB / Bluetooth devices; built-in I2C touchpads and the like have no "vid_".
+        let lower = info.path.to_ascii_lowercase();
+        if info.vid == 0 || !(lower.contains("vid_") || lower.contains("_vid&")) || owned.contains(&(info.vid, info.pid)) {
+            continue;
+        }
+        let kind = match (info.usage_page, info.usage) {
+            (1, 2) => Kind::Mouse,
+            (1, 6) => Kind::Keyboard,
+            (1, 4) | (1, 5) => Kind::Gamepad,
+            _ => continue,
+        };
+        let product = info.product.trim();
+        if !product.is_empty()
+            && read.iter().any(|d| {
+                let (a, b) = (d.name.to_lowercase(), product.to_lowercase());
+                a.contains(&b) || b.contains(&a)
+            })
+        {
+            continue;
+        }
+        match list.iter_mut().find(|u| u.vid == info.vid && u.pid == info.pid) {
+            Some(u) => {
+                // A receiver exposes mouse and keyboard collections: name it by the rarer one.
+                if kind == Kind::Gamepad || (kind == Kind::Mouse && u.kind == Kind::Keyboard) {
+                    u.kind = kind;
+                }
+            }
+            None => list.push(Unread {
+                name: product.to_string(),
+                kind,
+                vid: info.vid,
+                pid: info.pid,
+                bluetooth: info.bluetooth,
+            }),
+        }
+    }
+    for u in &mut list {
+        if u.name.is_empty() {
+            u.name = format!("{} {:04X}:{:04X}", u.kind.label(), u.vid, u.pid);
+        }
+    }
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
 }
 
 /// Group collections of one physical device: same vid/pid and same instance part of the path.
